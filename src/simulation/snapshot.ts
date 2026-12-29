@@ -5,7 +5,11 @@ import type { BudgetLedgerState, PresetId, SimParams } from './types';
  * Versioned world snapshot format.
  *
  * Grid fields are quantised to one byte per cell and base64-encoded; a
- * full 640x680 world (v4) is around 6.4 MB of JSON. v1-v3 snapshots
+ * full 640x680 world (v6) is around 6.4 MB of JSON. v6 adds weather
+ * front / disturbance state (tranche 9B); v5 added the soil
+ * seed bank + heritable plant traits (tranche 9A); v1-v5 snapshots are
+ * migrated by synthesising traits and a seed bank from standing plants.
+ * v1-v3 snapshots
  * (320x340 grid) are upsampled 2x2 on restore — entity coordinates are
  * world units in every version, so only the fields change resolution.
  * Quantisation precision is
@@ -14,7 +18,7 @@ import type { BudgetLedgerState, PresetId, SimParams } from './types';
  * Entities (plants, hyphae, fauna, particles) are stored as plain JSON.
  */
 
-export const SNAPSHOT_VERSION = 4;
+export const SNAPSHOT_VERSION = 6;
 /** Oldest snapshot version this build can still restore (migrated on load). */
 export const MIN_SNAPSHOT_VERSION = 1;
 export const SNAPSHOT_KIND = 'rhizosphere-snapshot';
@@ -79,6 +83,20 @@ export interface WorldSnapshot {
   /** Resource-budget ledger (v2+). Absent in v1 snapshots, which are
    * migrated by starting a fresh ledger from the restored storage. */
   ledger?: BudgetLedgerState;
+  /** Soil seed bank (v5+): sparse cohort entries + diagnostics.
+   * Absent in v1-v4 snapshots, synthesised from standing plants. */
+  seedBank?: {
+    entries: number[][];
+    stats?: unknown;
+    gap?: number[];
+  };
+  /** Fauna drowning diagnostics (v5+). */
+  drowningStats?: { total: number; byKind: Record<string, number> };
+  /** Weather front + disturbance state (v6+). Absent in v1-v5
+   * snapshots, which migrate to calm front state. */
+  climate?: unknown;
+  charField?: number[];
+  disturbanceGapField?: number[];
 }
 
 export class SnapshotError extends Error {
@@ -188,6 +206,16 @@ export function parseSnapshot(input: string | unknown): WorldSnapshot {
       if (!isRecord(record)) throw new SnapshotError(`Snapshot budget ledger "${section}" is corrupt`);
       for (const [key, value] of Object.entries(record)) {
         requireFiniteNumber(value, `ledger.${section}.${key}`);
+      }
+    }
+  }
+  if (data.seedBank !== undefined) {
+    if (!isRecord(data.seedBank) || !Array.isArray(data.seedBank.entries)) {
+      throw new SnapshotError('Snapshot seed bank is corrupt');
+    }
+    for (const entry of data.seedBank.entries) {
+      if (!Array.isArray(entry) || entry.some((v) => typeof v !== 'number' || !Number.isFinite(v))) {
+        throw new SnapshotError('Snapshot seed bank entry is corrupt');
       }
     }
   }

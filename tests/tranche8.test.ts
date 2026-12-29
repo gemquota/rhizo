@@ -132,11 +132,12 @@ test('flatworms are quarter mollusk scale', () => {
   assert.ok(bodyLength < 3, `body length ${bodyLength}`);
 });
 
-test('version info reports tranche 8, grid and snapshot version', () => {
-  assert.equal(VERSION_INFO.tranche, 8);
+test('version info reports tranche 9B, grid and snapshot version', () => {
+  assert.equal(VERSION_INFO.tranche, '9B');
   assert.equal(VERSION_INFO.grid, '640x680');
   assert.equal(VERSION_INFO.snapshotVersion, SNAPSHOT_VERSION);
-  assert.ok(VERSION_INFO.label.includes('tranche 8'));
+  assert.equal(SNAPSHOT_VERSION, 6);
+  assert.ok(VERSION_INFO.label.includes('tranche 9B'));
 });
 
 import { TREE_MORPHOLOGY, adultNodeTarget, barkLightness, leafMaxFor, treeStage, trunkNodeCount } from '../src/simulation/morphology';

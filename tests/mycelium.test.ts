@@ -31,10 +31,18 @@ test('nutrient price rises with scarcity and falls with nurse discount', () => {
 test('mycelium economy bites: fungi on beats fungi off, with paid trade', () => {
   // Aggregated over Basin + Old Growth: single-seed succession is chaotic
   // enough that the (positive) mean effect is the meaningful claim.
+  // Horizon is 600 sim-seconds (tranche 9B diagnosis): the economy is
+  // deterministic — a rerun reproduced the coordinator's flipped
+  // 141.230 vs 141.580 at 300s exactly — but horizon-sensitive: the
+  // fungi-on photosynthesis advantage (+4-8% by 300s) is spent on trade
+  // carbon and seed production before it compounds into biomass
+  // (ratio 1.002 @150s, 0.998 @300s, 1.121 @600s, 1.131 @900s pre-9B;
+  // 1.210 @600s with 9B weather + earned-conductance fix). 300s was
+  // simply too early to measure a compounding mutualism.
   const run = (preset: 'basin' | 'oldgrowth', activity: number) => {
     const engine = new TerrariumEngine(preset, 'fungal-economy');
     engine.params.myceliumActivity = activity;
-    engine.advanceFixedSteps(18000); // 300 sim-seconds
+    engine.advanceFixedSteps(36000); // 600 sim-seconds
     return engine;
   };
   const off = run('basin', 0);
@@ -51,7 +59,7 @@ test('mycelium economy bites: fungi on beats fungi off, with paid trade', () => 
   assert.ok(onMetrics.hyphaCount < 2600, 'network equilibrates below the hard cap');
   assert.ok(onMetrics.genetCount >= 3, 'multiple genets persist');
   assert.ok(
-    onBiomass > offBiomass * 1.02,
+    onBiomass > offBiomass * 1.08,
     `fungi-on biomass ${onBiomass} should beat fungi-off ${offBiomass}`,
   );
   // Trade is real and accounted: plants pay carbon, fungi deliver.

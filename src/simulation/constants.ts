@@ -170,10 +170,10 @@ export interface SpeciesTraits {
 
 export const SPECIES_TRAITS: Record<PlantSpecies, SpeciesTraits> = {
   oak: { lifespan: 3400, biomass: 34, lightNeed: 0.42, waterNeed: 0.5, wetTolerance: 0.78, shadeTolerance: 0.55, leafDensity: 1.0, phOptimum: 6.2, phTolerance: 1.35, rootArchitecture: 'taproot' },
-  birch: { lifespan: 1900, biomass: 22, lightNeed: 0.5, waterNeed: 0.52, wetTolerance: 0.72, shadeTolerance: 0.3, leafDensity: 0.7, phOptimum: 5.6, phTolerance: 1.15, rootArchitecture: 'shallow' },
+  birch: { lifespan: 1550, biomass: 22, lightNeed: 0.5, waterNeed: 0.52, wetTolerance: 0.72, shadeTolerance: 0.3, leafDensity: 0.7, phOptimum: 5.6, phTolerance: 1.15, rootArchitecture: 'shallow' },
   pine: { lifespan: 3200, biomass: 28, lightNeed: 0.48, waterNeed: 0.38, wetTolerance: 0.62, shadeTolerance: 0.25, leafDensity: 0.6, phOptimum: 5.0, phTolerance: 1.15, rootArchitecture: 'taproot' },
-  willow: { lifespan: 2300, biomass: 27, lightNeed: 0.44, waterNeed: 0.78, wetTolerance: 0.95, shadeTolerance: 0.45, leafDensity: 1.05, phOptimum: 6.4, phTolerance: 1.4, rootArchitecture: 'shallow' },
-  aspen: { lifespan: 1700, biomass: 20, lightNeed: 0.52, waterNeed: 0.5, wetTolerance: 0.7, shadeTolerance: 0.28, leafDensity: 0.75, phOptimum: 6.8, phTolerance: 1.15, rootArchitecture: 'shallow' },
+  willow: { lifespan: 1950, biomass: 27, lightNeed: 0.44, waterNeed: 0.78, wetTolerance: 0.95, shadeTolerance: 0.45, leafDensity: 1.05, phOptimum: 6.4, phTolerance: 1.4, rootArchitecture: 'shallow' },
+  aspen: { lifespan: 1400, biomass: 20, lightNeed: 0.52, waterNeed: 0.5, wetTolerance: 0.7, shadeTolerance: 0.28, leafDensity: 0.75, phOptimum: 6.8, phTolerance: 1.15, rootArchitecture: 'shallow' },
   shrub: { lifespan: 1100, biomass: 7, lightNeed: 0.38, waterNeed: 0.45, wetTolerance: 0.75, shadeTolerance: 0.6, leafDensity: 0.9, phOptimum: 6.2, phTolerance: 1.3, rootArchitecture: 'heart' },
   bush: { lifespan: 1000, biomass: 6, lightNeed: 0.4, waterNeed: 0.46, wetTolerance: 0.75, shadeTolerance: 0.55, leafDensity: 0.9, phOptimum: 6.3, phTolerance: 1.25, rootArchitecture: 'heart' },
   grass: { lifespan: 520, biomass: 1.1, lightNeed: 0.46, waterNeed: 0.42, wetTolerance: 0.8, shadeTolerance: 0.35, leafDensity: 0.7, phOptimum: 6.6, phTolerance: 1.25, rootArchitecture: 'fibrous' },
@@ -193,7 +193,7 @@ export function emptyLedger(): BudgetLedgerState {
     inputs: { water: 0, carbon: 0, nitrogen: 0, phosphorus: 0, biomass: 0 },
     outputs: { water: 0, carbon: 0, nitrogen: 0, phosphorus: 0, biomass: 0 },
     fluxes: {},
-    plantDeathsByCause: { drought: 0, waterlogging: 0, starvation: 0, senescence: 0, shade: 0, ph: 0, burial: 0 },
+    plantDeathsByCause: { drought: 0, waterlogging: 0, starvation: 0, senescence: 0, shade: 0, ph: 0, burial: 0, windthrow: 0, fire: 0, flood: 0, frost: 0, heat: 0, disease: 0 },
   };
 }
 

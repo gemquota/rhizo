@@ -6,8 +6,8 @@
 import { GRID_H, GRID_W, WORLD_H, WORLD_W } from './simulation/types';
 import { SNAPSHOT_VERSION } from './simulation/snapshot';
 
-export const APP_VERSION = '0.8.0';
-export const TRANCHE = 8;
+export const APP_VERSION = '0.10.0';
+export const TRANCHE = '9B';
 
 export const VERSION_INFO = {
   app: APP_VERSION,

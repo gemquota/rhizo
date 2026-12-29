@@ -21,9 +21,11 @@ function lerp(a: number, b: number, t: number): number {
 }
 
 export function drawSky(ctx: CanvasRenderingContext2D, engine: TerrariumEngine, w: number, h: number, layer: ViewLayer): void {
-  const rainFrac = engine.params.rainfall / 100;
+  // Effective weather (9B): storms darken the sky, droughts clear it,
+  // ash fall greys it — the front is visible before the readout.
+  const rainFrac = Math.min(1.6, engine.effectiveRainfall() / 100);
   const sunFrac = engine.params.sunlight / 100;
-  const cloudFrac = engine.params.cloudCover / 100;
+  const cloudFrac = engine.effectiveCloud() / 100;
   const { fallFactor } = engine.getSeason();
 
   if (layer === 'mycelium') {
@@ -35,7 +37,8 @@ export function drawSky(ctx: CanvasRenderingContext2D, engine: TerrariumEngine, 
     return;
   }
 
-  const darken = 1 - Math.max(rainFrac, cloudFrac) * 0.24;
+  const stormDark = engine.climate.front === 'storm' ? 0.82 : engine.climate.ashTimeLeft > 0 ? 0.78 : 1;
+  const darken = (1 - Math.max(Math.min(rainFrac, 1), cloudFrac) * 0.3) * stormDark;
   const topR = Math.round(lerp(24, 42, sunFrac) * darken + fallFactor * 8);
   const topG = Math.round(lerp(32, 52, sunFrac) * darken);
   const topB = Math.round(lerp(32, 48, sunFrac) * darken);
@@ -53,7 +56,7 @@ export function drawSky(ctx: CanvasRenderingContext2D, engine: TerrariumEngine, 
   // Drifting clouds responding directly to cloudCover & wind
   if (cloudFrac > 0.08) {
     ctx.save();
-    const drift = (engine.simTime * (1.5 + engine.params.wind * 0.08)) % (w + 480);
+    const drift = (engine.simTime * (1.5 + engine.effectiveWind() * 0.11)) % (w + 480);
     const count = 3 + Math.round(cloudFrac * 4);
     for (let k = 0; k < count; k++) {
       const cx = ((k * 260 + drift * (0.35 + k * 0.1)) % (w + 480)) - 240;
@@ -74,7 +77,7 @@ export function drawSky(ctx: CanvasRenderingContext2D, engine: TerrariumEngine, 
 
 export function drawAtmosphereShafts(ctx: CanvasRenderingContext2D, engine: TerrariumEngine, w: number, h: number): void {
   const sun = engine.params.sunlight / 100;
-  const cloud = engine.params.cloudCover / 100;
+  const cloud = engine.effectiveCloud() / 100;
   const strength = sun * (1 - cloud * 0.65) * 0.085;
   if (strength < 0.01) return;
   ctx.save();
@@ -121,7 +124,7 @@ export function drawSurfaceWater(
         if (pass === 'back') {
           ctx.beginPath();
           for (let px = startX; px <= endX; px++) {
-            const ripple = Math.sin(engine.simTime * 2.8 + px * 0.175) * 0.14;
+            const ripple = Math.sin(engine.simTime * 2.8 + px * 0.175) * 0.03;
             const wy = (engine.surfaceY[px] * 0.5 - engine.surfaceWater[px] + ripple) * sy;
             if (px === startX) ctx.moveTo(px * 0.5 * sx, wy);
             else ctx.lineTo((px + 0.5) * 0.5 * sx, wy);
@@ -145,7 +148,7 @@ export function drawSurfaceWater(
         } else {
           ctx.beginPath();
           for (let px = startX; px <= endX; px++) {
-            const ripple = Math.sin(engine.simTime * 2.8 + px * 0.175) * 0.14;
+            const ripple = Math.sin(engine.simTime * 2.8 + px * 0.175) * 0.03;
             const wy = (engine.surfaceY[px] * 0.5 - engine.surfaceWater[px] + ripple) * sy;
             if (px === startX) ctx.moveTo((px + 0.5) * 0.5 * sx, wy);
             else ctx.lineTo((px + 0.5) * 0.5 * sx, wy);
@@ -189,6 +192,40 @@ export function drawSoilSurfaceEdge(
   ctx.strokeStyle = layer === 'mycelium' ? 'rgba(145, 165, 135, 0.25)' : 'rgba(196, 180, 146, 0.26)';
   ctx.lineWidth = 1.0;
   ctx.stroke();
+  ctx.restore();
+}
+
+/** Charred surface after fire (tranche 9B): dark translucent band
+ * hugging the surface where charField is high, fading as it decays.
+ * World-unit geometry, so zoom-invariant like everything else. */
+export function drawChar(
+  ctx: CanvasRenderingContext2D,
+  engine: TerrariumEngine,
+  sx: number,
+  sy: number,
+  layer: ViewLayer,
+): void {
+  if (layer !== 'natural') return;
+  ctx.save();
+  for (let x = 0; x < engine.width; x++) {
+    const char = engine.charField[x];
+    if (char < 0.04) continue;
+    const surface = engine.surfaceY[x] * 0.5;
+    ctx.fillStyle = `rgba(18, 15, 13, ${Math.min(0.72, char * 0.72)})`;
+    ctx.fillRect(x * 0.5 * sx, surface * sy, 0.5 * sx + 0.6, 2.6 * sy);
+  }
+  // Fire glow at the active front.
+  if (engine.climate.fire) {
+    const fx = engine.climate.fire.x;
+    const fy = engine.surfaceAt(fx);
+    const grad = ctx.createRadialGradient(fx * sx, fy * sy, 2, fx * sx, fy * sy, 26 * sx);
+    grad.addColorStop(0, 'rgba(255, 140, 50, 0.4)');
+    grad.addColorStop(1, 'rgba(255, 140, 50, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(fx * sx, fy * sy, 26 * sx, 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.restore();
 }
 

@@ -18,6 +18,82 @@ const FIELD_CAPACITY = [1, 1, 0.62, 0.26, 0.46, 0.55];
 /** Drainage permeability by Material id (texture term). */
 const DRAIN_PERM = [0, 0, 0.32, 1.0, 0.62, 0.8];
 
+
+/**
+ * Connected surface-water levelling (tranche 9A): each contiguous run
+ * of wet columns is brought to a flat equipotential — one water
+ * surface height for the whole connected body, depth tapering to zero
+ * at the shores. Pairwise diffusion alone could not do this: it
+ * spreads a level difference over ~width^2 ticks while rain,
+ * infiltration and shade-evaporation keep re-imposing per-column
+ * depth differences, so ponds sat in visible concave bowls. Volume
+ * is conserved exactly (residual returned to the deepest column);
+ * only the render ripple and a tiny edge meniscus break flatness.
+ */
+export function levelSurfaceWater(engine: TerrariumEngine): void {
+  const W = engine.width;
+  const surfaceY = engine.surfaceY;
+  const surfaceWater = engine.surfaceWater;
+  // Only genuine water bodies level: a rain film (depth < 0.3) would
+  // otherwise connect the pond to the whole map and spread its volume
+  // as a shallow sheet that infiltrates away (tranche 9A calibration:
+  // basin pond drained by 1200 sim-seconds). Film still diffuses.
+  let x = 0;
+  while (x < W) {
+    if (surfaceWater[x] <= 0.3) { x++; continue; }
+    const start = x;
+    while (x < W && surfaceWater[x] > 0.3) x++;
+    const end = x - 1;
+    if (end - start < 2) continue;
+    let volume = 0;
+    let minTerrain = Infinity;
+    let maxTerrain = -Infinity;
+    let maxDepth = 0;
+    let minSurface = Infinity;
+    let maxSurface = -Infinity;
+    for (let i = start; i <= end; i++) {
+      const terrain = surfaceY[i] * 0.5;
+      volume += surfaceWater[i];
+      if (terrain < minTerrain) minTerrain = terrain;
+      if (terrain > maxTerrain) maxTerrain = terrain;
+      if (surfaceWater[i] > maxDepth) maxDepth = surfaceWater[i];
+      const surface = terrain - surfaceWater[i];
+      if (surface < minSurface) minSurface = surface;
+      if (surface > maxSurface) maxSurface = surface;
+    }
+    if (maxSurface - minSurface < 0.08) continue; // flat enough; avoid spreading the pond
+    // Solve sum(max(0, terrain_i - L)) = volume for the level L.
+    let lo = minTerrain - maxDepth - 1;
+    let hi = maxTerrain;
+    for (let iter = 0; iter < 16; iter++) {
+      const mid = (lo + hi) / 2;
+      let filled = 0;
+      for (let i = start; i <= end; i++) {
+        const d = surfaceY[i] * 0.5 - mid;
+        if (d > 0) filled += d;
+      }
+      if (filled > volume) lo = mid;
+      else hi = mid;
+    }
+    const level = (lo + hi) / 2;
+    let placed = 0;
+    let wetColumns = 0;
+    for (let i = start; i <= end; i++) {
+      surfaceWater[i] = Math.max(0, surfaceY[i] * 0.5 - level);
+      placed += surfaceWater[i];
+      if (surfaceWater[i] > 0) wetColumns++;
+    }
+    // Spread the bisection residual evenly so no single column bumps
+    // above the equipotential.
+    if (wetColumns > 0) {
+      const share = (volume - placed) / wetColumns;
+      for (let i = start; i <= end; i++) {
+        if (surfaceWater[i] > 0) surfaceWater[i] = Math.max(0, surfaceWater[i] + share);
+      }
+    }
+  }
+}
+
 export function updateHydrology(engine: TerrariumEngine, dt: number): void {
   const MAT_AIR = Material.Air, MAT_BEDROCK = Material.Bedrock;
   const W = engine.width;
@@ -30,12 +106,14 @@ export function updateHydrology(engine: TerrariumEngine, dt: number): void {
   const burrowField = engine.burrowField;
   const surfaceY = engine.surfaceY;
   const surfaceWater = engine.surfaceWater;
-  const tempMul = 0.4 + (engine.params.temperature / 100) * 1.3;
-  const evap = (engine.params.evaporation / 100) * (0.012 + (engine.params.sunlight / 100) * 0.025) * tempMul * dt;
+  const tempMul = clamp(0.28 + engine.effectiveTemperatureC() * 0.036, 0.2, 2.1);
+  // Wind + front state drive evaporation (9B): dry windy fronts pull
+  // water out of soil and surface; wet fronts suppress it.
+  const evap = (engine.params.evaporation / 100) * (0.012 + (engine.params.sunlight / 100) * 0.025) * tempMul * engine.effectiveEvapMul() * dt;
   const infilMul = 0.3 + (engine.params.infiltrationRate / 100) * 1.5;
   const drainRate = Math.pow(engine.params.drainageRate / 100, 1.25) * 0.0065; // /sim-second at full texture
   const leachMul = (engine.params.nutrientLeaching / 100) * 0.25;
-  const cloudMul = engine.params.cloudCover > 70 ? 0.55 : 1;
+  const cloudMul = engine.effectiveCloud() > 70 ? 0.55 : engine.effectiveCloud() < 25 ? 1.18 : 1;
   // Aggregated ledger totals for this tick (recording per cell would be
   // needlessly slow and the totals are what the budget needs).
   let evaporationOut = 0;
@@ -47,11 +125,10 @@ export function updateHydrology(engine: TerrariumEngine, dt: number): void {
   let leachingInternalN = 0;
   let leachingInternalP = 0;
 
-  // 1. Shallow surface water equalization (conserving transfers).
-  // Heights in world units (surfaceY is a row index); columns are
-  // half as wide as tranche 7, so two extra passes keep the physical
-  // diffusion distance per tick comparable.
-  for (let pass = 0; pass < 6; pass++) {
+  // 1. Shallow surface water diffusion (conserving transfers): wets
+  // neighbouring dry low columns; connected levelling to a flat
+  // equipotential happens after infiltration/evaporation below.
+  for (let pass = 0; pass < 2; pass++) {
     const forward = pass % 2 === 0;
     for (let k = 0; k < W - 1; k++) {
       const x = forward ? k : W - 2 - k;
@@ -133,6 +210,9 @@ export function updateHydrology(engine: TerrariumEngine, dt: number): void {
       }
     }
   }
+
+  // 2b. Connected water bodies level to a flat equipotential.
+  levelSurfaceWater(engine);
 
   // 3. Staggered subsurface percolation (quarter of the rows per
   // tick; per-visit rates below are doubled vs the tranche-7 stride-2
@@ -367,10 +447,10 @@ export function updateBiogeochemistry(engine: TerrariumEngine, dt: number): void
         phosphorus[i] += added;
         weatheringIn += added;
       }
-      if (y === surfaceY[x] && engine.params.rainfall > 0 && nitrogen[i] < 0.85) {
+      if (y === surfaceY[x] && engine.effectiveRainfall() > 0 && nitrogen[i] < 0.85) {
         // Wet deposition: rain carries a little fixed nitrogen into
         // the surface cell (accounted input, scaled by rainfall).
-        const wanted = (engine.params.rainfall / 100) * dt * 0.000024;
+        const wanted = (Math.min(engine.effectiveRainfall(), 140) / 100) * dt * 0.000024;
         const added = Math.min(Math.max(0, 1 - nitrogen[i]), wanted);
         nitrogen[i] += added;
         rainNitrogenIn += added;

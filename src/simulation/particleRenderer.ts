@@ -69,7 +69,11 @@ export function drawRain(ctx: CanvasRenderingContext2D, engine: TerrariumEngine,
 export function drawSplashes(ctx: CanvasRenderingContext2D, engine: TerrariumEngine, sx: number, sy: number): void {
   ctx.save();
   for (const p of engine.splashes) {
-    ctx.globalAlpha = p.kind === 'water' ? (1 - p.life / p.maxLife) * 0.72 : 0.92;
+    ctx.globalAlpha =
+      p.kind === 'water' ? (1 - p.life / p.maxLife) * 0.72
+      : p.kind === 'smoke' ? (1 - p.life / p.maxLife) * 0.5
+      : p.kind === 'ash' ? 0.75
+      : 0.92;
     ctx.fillStyle = p.color;
     if (p.kind === 'petal' || p.kind === 'litter') {
       ctx.save();
@@ -81,7 +85,7 @@ export function drawSplashes(ctx: CanvasRenderingContext2D, engine: TerrariumEng
       ctx.restore();
     } else {
       ctx.beginPath();
-      ctx.arc(p.x * sx, p.y * sy, p.size * (p.kind === 'sediment' ? 1.7 : 1.3), 0, Math.PI * 2);
+      ctx.arc(p.x * sx, p.y * sy, p.size * (p.kind === 'sediment' ? 1.7 : p.kind === 'smoke' ? 3.2 : 1.3), 0, Math.PI * 2);
       ctx.fill();
     }
   }

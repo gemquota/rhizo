@@ -1,7 +1,7 @@
 import { SimParams } from '../simulation/types';
 
 /**
- * Drawer slider metadata for the 30 simulation parameters. Shared by the
+ * Drawer slider metadata for the 33 simulation parameters. Shared by the
  * control panel (world A / single world) and experiment mode (treatment
  * picker for world B), so both always cover exactly the same parameters.
  */
@@ -83,10 +83,19 @@ export const SLIDER_GROUPS: AccordionGroup[] = [
       { key: 'litterShedding', label: 'Litter shedding', min: 0, max: 100, format: (v) => `${v}%` },
     ],
   },
+  {
+    id: 'disturbances',
+    title: 'Weather & Disturbances',
+    sliders: [
+      { key: 'weatherVariability', label: 'Weather variability', min: 0, max: 100, format: (v) => `${v}%` },
+      { key: 'disturbanceFrequency', label: 'Disturbance frequency', min: 0, max: 100, format: (v) => `${v}%` },
+      { key: 'disturbanceIntensity', label: 'Disturbance intensity', min: 0, max: 100, format: (v) => `${v}%` },
+    ],
+  },
 ];
 
 
-/** All 30 parameter sliders flattened, in drawer order. */
+/** All 33 parameter sliders flattened, in drawer order. */
 export const ALL_SLIDERS: SliderDef[] = SLIDER_GROUPS.flatMap((g) => g.sliders);
 
 export function sliderDefFor(key: ParamKey): SliderDef {

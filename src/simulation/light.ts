@@ -35,11 +35,15 @@ function seasonLight(simTime: number): { intensity: number; slant: number } {
 /** Incoming light at the top of the canopy, ~0..1.15. */
 export function incomingLight(engine: TerrariumEngine): number {
   const season = seasonLight(engine.simTime);
+  const ashDim = engine.climate.ashTimeLeft > 0 ? 0.72 : 1;
+  const smokeDim = engine.climate.fire ? 0.88 : 1;
   return (
     (engine.params.sunlight / 100) *
-    (1 - (engine.params.cloudCover / 100) * 0.38) *
+    (1 - (engine.effectiveCloud() / 100) * 0.42) *
     season.intensity *
-    1.12
+    1.12 *
+    ashDim *
+    smokeDim
   );
 }
 

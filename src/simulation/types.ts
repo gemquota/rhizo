@@ -48,6 +48,9 @@ export type PlantSpecies =
   | 'lily'
   | 'moss';
 
+export type { PlantTraits, TraitKey } from './traits';
+import type { PlantTraits, TraitKey } from './traits';
+
 export type GrowthStage =
   | 'Seed'
   | 'Seedling'
@@ -138,6 +141,11 @@ export interface SimParams {
   phototropism: number;     // 0..100
   seedDispersal: number;    // 0..100
   litterShedding: number;   // 0..100
+
+  // Weather & Disturbances (3, tranche 9B)
+  weatherVariability: number;   // 0..100 (0 = constant slider weather, no fronts)
+  disturbanceFrequency: number; // 0..100 (rare-event roll rate)
+  disturbanceIntensity: number; // 0..100 (event severity)
 }
 
 export const DEFAULT_PARAMS: SimParams = {
@@ -182,6 +190,11 @@ export const DEFAULT_PARAMS: SimParams = {
   phototropism: 60,
   seedDispersal: 52,
   litterShedding: 48,
+
+  // Weather & Disturbances (tranche 9B)
+  weatherVariability: 55,
+  disturbanceFrequency: 45,
+  disturbanceIntensity: 55,
 };
 
 /**
@@ -230,6 +243,9 @@ export const EMPTY_WORLD_PARAMS: SimParams = {
   phototropism: 70,
   seedDispersal: 100,
   litterShedding: 100,
+  weatherVariability: 25,
+  disturbanceFrequency: 20,
+  disturbanceIntensity: 40,
 };
 
 /**
@@ -272,6 +288,9 @@ export const FLOODPLAIN_PARAMS: SimParams = {
   phototropism: 65,
   seedDispersal: 38,
   litterShedding: 35,
+  weatherVariability: 45,
+  disturbanceFrequency: 35,
+  disturbanceIntensity: 50,
 };
 
 export const PRESET_PARAMS: Record<PresetId, SimParams> = {
@@ -308,7 +327,7 @@ export interface SplashParticle {
   life: number;
   maxLife: number;
   size: number;
-  kind: 'water' | 'sediment' | 'litter' | 'petal';
+  kind: 'water' | 'sediment' | 'litter' | 'petal' | 'smoke' | 'ember' | 'ash';
   color: string;
   material?: Material;
   organic?: number;
@@ -329,6 +348,9 @@ export interface SporeParticle {
   size: number;
   kind: 'fungal' | 'seed';
   species?: PlantSpecies;
+  /** Render-only seed-rain particle: the seed itself is already in the
+   * soil seed bank (tranche 9A), so landing must not germinate it. */
+  banked?: boolean;
 }
 
 export interface HyphaNode {
@@ -585,6 +607,15 @@ export interface Plant {
   swayOffset: number;
   litterTimer: number;
   cloneTimer: number;
+  /** Heritable quantitative traits (tranche 9A); see traits.ts. */
+  traits: PlantTraits;
+  /** Fractional seed-production accumulator (seeds owed). */
+  seedAccumulator: number;
+  /** Disturbance death attribution (tranche 9B): set when fire/frost/
+   * disease/etc. damage is what kills this plant. */
+  forcedDeathCause?: DeathCause;
+  /** Seed parent ids (mother = seed parent, father = pollen parent). */
+  fatherId?: number;
   colonyId?: number;
   motherId?: number;
   motherX?: number;
@@ -639,6 +670,8 @@ export interface Flatworm {
 
 export interface Springtail {
   id: number;
+  turnCooldown?: number;
+  submergedTime?: number;
   x: number;
   y: number;
   vx: number;
@@ -649,6 +682,8 @@ export interface Springtail {
 
 export interface Snail {
   id: number;
+  turnCooldown?: number;
+  submergedTime?: number;
   x: number;
   y: number;
   dir: number;
@@ -662,6 +697,8 @@ export interface Snail {
 
 export interface Slug {
   id: number;
+  turnCooldown?: number;
+  submergedTime?: number;
   x: number;
   y: number;
   dir: number;
@@ -698,6 +735,8 @@ export interface Arthropod {
   targetY?: number;
   huntCooldown: number;
   hue: number;
+  turnCooldown?: number;
+  submergedTime?: number;
 }
 
 export type MammalKind = 'mole' | 'wombat' | 'quoll';
@@ -716,6 +755,8 @@ export interface Mammal {
   burrowY: number;
   stateTimer: number;
   scatTimer: number;
+  turnCooldown?: number;
+  submergedTime?: number;
   phase: number;
   angle: number;
 }
@@ -757,6 +798,8 @@ export interface Robin {
   energy: number;
   wingPhase: number;
   hue: number;
+  turnCooldown?: number;
+  submergedTime?: number;
 }
 
 export type FaunaCategory = 'Soil' | 'Bugs' | 'Mammals' | 'Predators';
@@ -854,7 +897,9 @@ export interface ProbeReading {
   light: number;
 }
 
-export type DeathCause = 'drought' | 'waterlogging' | 'starvation' | 'senescence' | 'shade' | 'ph' | 'burial';
+export type DeathCause =
+  | 'drought' | 'waterlogging' | 'starvation' | 'senescence' | 'shade' | 'ph' | 'burial'
+  | 'windthrow' | 'fire' | 'flood' | 'frost' | 'heat' | 'disease';
 
 /** Resources tracked by the closed-budget ledger. Biomass is the living
  * plant-carbon subset of the carbon budget, tracked as its own sub-ledger. */
@@ -882,6 +927,86 @@ export interface BudgetLedgerState {
   outputs: Record<BudgetResource, number>;
   fluxes: Record<string, number>;
   plantDeathsByCause: Record<DeathCause, number>;
+}
+
+export interface SeedEvent {
+  t: number;
+  type: 'recruitment' | 'extinction';
+  species: PlantSpecies;
+  x: number;
+}
+
+/** Cumulative seed-bank / recruitment diagnostics (tranche 9A).
+ * Persisted in snapshots and cloned with the engine. Counts of seeds
+ * are fractional where decay/predation remove expected fractions. */
+export interface SeedBankStats {
+  produced: number;
+  immigrated: number;
+  germinated: number;
+  decayed: number;
+  predated: number;
+  recruitments: number;
+  treeRecruitments: number;
+  treeDeaths: number;
+  extinctions: number;
+  recruitmentsBySpecies: Record<PlantSpecies, number>;
+  extinctionsBySpecies: Record<PlantSpecies, number>;
+  recentEvents: SeedEvent[];
+  /** Seeds carried by animal dispersal (plant-animal mutualism). */
+  animalDispersed: number;
+  /** Seeds set by pollinator-dependent species. */
+  pollinatorSeedSet: number;
+}
+
+
+/** Weather front kinds (tranche 9B). Sliders are means; fronts move
+ * the effective weather coherently around them. */
+export type FrontKind = 'calm' | 'wet' | 'storm' | 'windy' | 'drought' | 'heatwave' | 'frost';
+
+export interface DisturbanceEvent {
+  t: number;
+  kind: string;
+  label: string;
+}
+
+/** Cumulative disturbance diagnostics (tranche 9B). */
+export interface DisturbanceStats {
+  storms: number;
+  droughts: number;
+  heatwaves: number;
+  frosts: number;
+  windthrows: number;
+  branchDamage: number;
+  fires: number;
+  fireKills: number;
+  resprouts: number;
+  floodScours: number;
+  floodKills: number;
+  frostKills: number;
+  heatKills: number;
+  diseaseOutbreaks: number;
+  diseaseKills: number;
+  migrationPulses: number;
+  migrantSeeds: number;
+  ashFalls: number;
+  windErosionEvents: number;
+  /** Seed-bank recruitments inside a disturbance gap (recovery). */
+  gapRecruitments: number;
+  recentEvents: DisturbanceEvent[];
+}
+
+export interface WeatherMetrics {
+  front: FrontKind;
+  frontTimeLeft: number;
+  rainMul: number;
+  effectiveRainfall: number;
+  effectiveCloud: number;
+  temperatureC: number;
+  effectiveWind: number;
+  evapMul: number;
+  fireActive: boolean;
+  diseaseSpecies: PlantSpecies | null;
+  ashActive: boolean;
 }
 
 export interface SimMetrics {
@@ -924,6 +1049,9 @@ export interface SimMetrics {
   robinCount: number;
   pondCount: number;
   pollinatorCount: number;
+  /** Fauna drowning deaths (tranche 9A), total and by kind. */
+  drownings: number;
+  drowningsByKind: Record<string, number>;
   avgMoisture: number;
   avgOrganic: number;
   avgNitrogen: number;
@@ -945,6 +1073,33 @@ export interface SimMetrics {
   budgetFluxes: Record<string, number>;
   plantDeaths: number;
   plantDeathsByCause: Record<DeathCause, number>;
+  /** Soil seed bank (tranche 9A): total viable seeds and per species. */
+  seedBankTotal: number;
+  seedBankBySpecies: Record<PlantSpecies, number>;
+  /** Cumulative seed rain (parent production + background immigration). */
+  seedRainTotal: number;
+  animalDispersed: number;
+  pollinatorSeedSet: number;
+  seedProduced: number;
+  seedImmigrated: number;
+  seedsGerminated: number;
+  seedDecayed: number;
+  seedPredated: number;
+  recruitments: number;
+  treeRecruitments: number;
+  treeDeaths: number;
+  extinctions: number;
+  recruitmentsBySpecies: Record<PlantSpecies, number>;
+  recentSeedEvents: SeedEvent[];
+  /** Heritable trait means / variances across standing plants. */
+  traitMeans: Record<TraitKey, number>;
+  traitVariances: Record<TraitKey, number>;
+  /** Mean traits of the seed bank (count-weighted). */
+  seedBankTraitMeans: Record<TraitKey, number>;
+  /** Current weather front / effective conditions (tranche 9B). */
+  weather: WeatherMetrics;
+  /** Cumulative disturbance counters + recent event log (9B). */
+  disturbances: DisturbanceStats;
   /** Mean health of living plants, 0..1 (1 when there are no plants). */
   avgPlantHealth: number;
   totalBiomass: number;

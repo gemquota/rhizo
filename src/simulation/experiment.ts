@@ -87,6 +87,26 @@ export const EXPERIMENT_METRICS: ExperimentMetricDef[] = [
   { key: 'diversity', label: 'Diversity (Shannon)', digits: 3, extract: (m) => shannonDiversity(m.speciesCounts) },
   { key: 'health', label: 'Plant health', digits: 3, extract: (m) => m.avgPlantHealth },
   { key: 'deaths', label: 'Plant deaths', digits: 0, extract: (m) => m.plantDeaths },
+  { key: 'seedBank', label: 'Seed bank (seeds)', digits: 0, extract: (m) => m.seedBankTotal },
+  { key: 'seedRain', label: 'Seed rain (cum.)', digits: 0, extract: (m) => m.seedRainTotal },
+  { key: 'animalDispersed', label: 'Animal-dispersed seeds (cum.)', digits: 0, extract: (m) => m.animalDispersed },
+  { key: 'pollinatorSeedSet', label: 'Pollinator seed set (cum.)', digits: 0, extract: (m) => m.pollinatorSeedSet },
+  { key: 'seedProduced', label: 'Seeds produced (cum.)', digits: 0, extract: (m) => m.seedProduced },
+  { key: 'seedImmigrated', label: 'Seeds immigrated (cum.)', digits: 0, extract: (m) => m.seedImmigrated },
+  { key: 'germinated', label: 'Seeds germinated (cum.)', digits: 0, extract: (m) => m.seedsGerminated },
+  { key: 'seedDecayed', label: 'Seeds decayed (cum.)', digits: 0, extract: (m) => m.seedDecayed },
+  { key: 'seedPredated', label: 'Seeds predated (cum.)', digits: 0, extract: (m) => m.seedPredated },
+  { key: 'recruitments', label: 'Recruitments (cum.)', digits: 0, extract: (m) => m.recruitments },
+  { key: 'treeRecruitments', label: 'Tree recruitments (cum.)', digits: 0, extract: (m) => m.treeRecruitments },
+  { key: 'treeDeaths', label: 'Tree deaths (cum.)', digits: 0, extract: (m) => m.treeDeaths },
+  { key: 'extinctions', label: 'Local extinctions (cum.)', digits: 0, extract: (m) => m.extinctions },
+  { key: 'drownings', label: 'Fauna drownings (cum.)', digits: 0, extract: (m) => m.drownings },
+  { key: 'traitGrowthMean', label: 'Trait mean: growth rate', digits: 3, extract: (m) => m.traitMeans.growthRate },
+  { key: 'traitGrowthVar', label: 'Trait var: growth rate', digits: 4, extract: (m) => m.traitVariances.growthRate },
+  { key: 'traitShadeMean', label: 'Trait mean: shade offset', digits: 3, extract: (m) => m.traitMeans.shadeToleranceOffset },
+  { key: 'traitSeedSizeMean', label: 'Trait mean: seed size', digits: 3, extract: (m) => m.traitMeans.seedSize },
+  { key: 'traitSeedSizeVar', label: 'Trait var: seed size', digits: 4, extract: (m) => m.traitVariances.seedSize },
+  { key: 'bankTraitGrowthMean', label: 'Seed-bank trait mean: growth', digits: 3, extract: (m) => m.seedBankTraitMeans.growthRate },
   { key: 'hyphae', label: 'Hyphae', digits: 0, extract: (m) => m.hyphaCount },
   { key: 'mycoLinks', label: 'Mycorrhizal links', digits: 0, extract: (m) => m.mycorrhizalLinks },
   { key: 'mushrooms', label: 'Mushrooms', digits: 0, extract: (m) => m.mushroomCount },
@@ -115,6 +135,57 @@ export const EXPERIMENT_METRICS: ExperimentMetricDef[] = [
   { key: 'closure', label: 'Budget closure (rel.)', digits: 6, extract: maxClosureRelative },
   { key: 'sediment', label: 'Sediment Δ cm', digits: 1, extract: (m) => m.sedimentAccrued },
   { key: 'floodDepth', label: 'Flood depth', digits: 2, extract: (m) => m.floodDepth },
+  { key: 'rainMul', label: 'Rain multiplier (front)', digits: 2, extract: (m) => m.weather.rainMul },
+  { key: 'effectiveRainfall', label: 'Effective rainfall', digits: 1, extract: (m) => m.weather.effectiveRainfall },
+  { key: 'temperatureC', label: 'Temperature °C', digits: 1, extract: (m) => m.weather.temperatureC },
+  { key: 'effectiveWind', label: 'Effective wind', digits: 1, extract: (m) => m.weather.effectiveWind },
+  { key: 'storms', label: 'Storms (cum.)', digits: 0, extract: (m) => m.disturbances.storms },
+  { key: 'droughts', label: 'Drought spells (cum.)', digits: 0, extract: (m) => m.disturbances.droughts },
+  { key: 'windthrows', label: 'Windthrows (cum.)', digits: 0, extract: (m) => m.disturbances.windthrows },
+  { key: 'fires', label: 'Fires (cum.)', digits: 0, extract: (m) => m.disturbances.fires },
+  { key: 'fireKills', label: 'Fire kills (cum.)', digits: 0, extract: (m) => m.disturbances.fireKills },
+  { key: 'resprouts', label: 'Resprouts (cum.)', digits: 0, extract: (m) => m.disturbances.resprouts },
+  { key: 'floodScours', label: 'Flood scours (cum.)', digits: 0, extract: (m) => m.disturbances.floodScours },
+  { key: 'diseaseOutbreaks', label: 'Disease outbreaks (cum.)', digits: 0, extract: (m) => m.disturbances.diseaseOutbreaks },
+  { key: 'migrationPulses', label: 'Migration pulses (cum.)', digits: 0, extract: (m) => m.disturbances.migrationPulses },
+  { key: 'ashFalls', label: 'Ash falls (cum.)', digits: 0, extract: (m) => m.disturbances.ashFalls },
+  { key: 'gapRecruitments', label: 'Gap recruitments (cum.)', digits: 0, extract: (m) => m.disturbances.gapRecruitments },
+];
+
+/** One-tap disturbance treatments for experiment world B (tranche 9B):
+ * parameter bundles that move the weather means + disturbance regime
+ * so storms / fire / drought / frost bite within a few hundred
+ * sim-seconds. Applied through the normal treatment path. */
+export const QUICK_TREATMENTS: Array<{
+  id: string;
+  label: string;
+  params: Partial<Record<TreatmentParamKey, number>>;
+}> = [
+  {
+    id: 'storm-regime',
+    label: 'Storm regime',
+    params: { wind: 88, rainfall: 82, cloudCover: 80, weatherVariability: 100, disturbanceFrequency: 90, disturbanceIntensity: 90 },
+  },
+  {
+    id: 'fire-regime',
+    label: 'Fire regime',
+    params: { rainfall: 6, temperature: 88, evaporation: 90, cloudCover: 8, weatherVariability: 85, disturbanceFrequency: 100, disturbanceIntensity: 85 },
+  },
+  {
+    id: 'drought-regime',
+    label: 'Drought regime',
+    params: { rainfall: 8, temperature: 78, evaporation: 88, weatherVariability: 80, disturbanceFrequency: 70, disturbanceIntensity: 80 },
+  },
+  {
+    id: 'frost-regime',
+    label: 'Frost regime',
+    params: { temperature: 6, rainfall: 30, weatherVariability: 90, disturbanceFrequency: 80, disturbanceIntensity: 85 },
+  },
+  {
+    id: 'calm-control',
+    label: 'Calm (no fronts)',
+    params: { weatherVariability: 0, disturbanceFrequency: 0 },
+  },
 ];
 
 export const EXPERIMENT_METRIC_KEYS = EXPERIMENT_METRICS.map((d) => d.key);

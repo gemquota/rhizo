@@ -8,7 +8,7 @@
  * original method bodies with `this.` rewritten to `engine.`.
  */
 import type { TerrariumEngine } from './engine';
-import { clamp, lerp, MAX_SPORES, MAX_WORMS } from './constants';
+import { clamp, lerp, MAX_WORMS } from './constants';
 import { Material, WormSpecies, WormStage, ArthropodKind, MammalKind, FaunaBrushId } from './types';
 import { SCALE } from './scale';
 import { stepEcosystemFauna } from './fauna';
@@ -298,7 +298,28 @@ export function updateFauna(engine: TerrariumEngine, dt: number): void {
   stepEcosystemFauna(engine, dt);
 
   // 2. Springtails
-  for (const s of engine.springtails) {
+  for (let si = engine.springtails.length - 1; si >= 0; si--) {
+    const s = engine.springtails[si];
+    // Springtails float on the meniscus briefly, then drown if trapped
+    // in deep water; they jump toward the nearest shore.
+    if (engine.surfaceWaterAt(s.x) > 0.7) {
+      // Hydrophobic: springtails ride the surface film (floodplain
+      // sheet water is survivable); only deep water exhausts them.
+      s.submergedTime = (s.submergedTime ?? 0) + (engine.surfaceWaterAt(s.x) > 10 ? dt : dt * 0.05);
+      const left = engine.surfaceWaterAt(Math.max(2, s.x - 8));
+      const right = engine.surfaceWaterAt(Math.min(W - 3, s.x + 8));
+      s.vx = (left < right ? -1 : 1) * 7;
+      s.x = clamp(s.x + s.vx * dt, 3, W - 4);
+      s.y = engine.surfaceAt(s.x) - engine.surfaceWaterAt(s.x);
+      if ((s.submergedTime ?? 0) > 6 && engine.surfaceWaterAt(s.x) > 10) {
+        engine.drowningStats.total++;
+        engine.drowningStats.byKind.springtail = (engine.drowningStats.byKind.springtail ?? 0) + 1;
+        engine.faunaDeposit(engine.cellIndexAt(s.x, engine.surfaceAt(s.x) + 1), 0.02, 0.016, 'carcassReturn');
+        engine.springtails.splice(si, 1);
+      }
+      continue;
+    }
+    s.submergedTime = 0;
     s.phase += dt * 10;
     if (engine.rng.fauna.next() < 0.6 * dt) s.vx = (engine.rng.fauna.next() < 0.5 ? -1 : 1) * (2.6 + engine.rng.fauna.next() * 4);
     if (engine.rng.fauna.next() < 0.35 * dt && s.vy === 0) s.vy = -(5 + engine.rng.fauna.next() * 4.5);
@@ -366,27 +387,22 @@ export function updateFauna(engine: TerrariumEngine, dt: number): void {
   }
   const blossomCount = blossomPlantIds.length;
 
+  const flightFactor = engine.pollinatorFlightFactor();
   for (const b of engine.pollinators) {
-    b.wingPhase += dt * (b.kind === 'bee' ? 38 : 11);
+    b.wingPhase += dt * (b.kind === 'bee' ? 38 : 11) * Math.max(0.15, flightFactor);
+    if (flightFactor < 0.22) {
+      // Grounded by storm wind / heavy rain / cold: shelter in place.
+      b.restTimer = Math.max(b.restTimer, 0.8);
+      b.y = Math.min(b.y + dt * 2.5, engine.surfaceAt(b.x) - 1.2);
+    }
     if (b.restTimer > 0) {
       b.restTimer -= dt;
       continue;
     }
     const dist = Math.hypot(b.targetX - b.x, b.targetY - b.y);
     if (dist < 3.5) {
-      if (b.targetPlantId !== null && b.pollenCarry > 0.3 && engine.spores.length < MAX_SPORES && engine.rng.fauna.next() < (engine.params.seedDispersal / 100) * 0.8) {
-        engine.spores.push({
-          x: b.x,
-          y: b.y,
-          vx: engine.getWindAt(b.y) * 0.65 + (engine.rng.fauna.next() - 0.5) * 4,
-          vy: -1.8,
-          life: 0,
-          maxLife: 14,
-          size: 0.95 * SCALE.particle,
-          kind: 'seed',
-          species: 'wildflower',
-        });
-      }
+      // Pollinators no longer conjure free wildflower seeds (tranche
+      // 9A): they raise seed set and outcrossing in seedbank.ts.
       b.pollenCarry = Math.min(1, b.pollenCarry + 0.5);
       b.restTimer = b.kind === 'butterfly' ? 1.1 + engine.rng.fauna.next() * 1.2 : 0.6 + engine.rng.fauna.next() * 0.6;
       if (blossomCount > 0 && engine.rng.fauna.next() < 0.78) {
@@ -400,7 +416,7 @@ export function updateFauna(engine: TerrariumEngine, dt: number): void {
         b.targetY = Math.floor(engine.worldHeight * 0.28) + engine.rng.fauna.next() * Math.floor(engine.worldHeight * 0.28);
       }
     } else {
-      const speed = (b.kind === 'bee' ? 15 : 8.5) * 0.92;
+      const speed = (b.kind === 'bee' ? 15 : 8.5) * 0.92 * (0.35 + flightFactor * 0.65);
       const dx = (b.targetX - b.x) / dist;
       const dy = (b.targetY - b.y) / dist;
       b.vx = lerp(b.vx, dx * speed + engine.getWindAt(b.y) * 0.12, dt * 3.5);

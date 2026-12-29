@@ -143,7 +143,7 @@ export function leafMaxFor(p: Plant): number {
   const m = TREE_MORPHOLOGY[p.species];
   const base = m ? m.leafMaxSize : 3.0;
   const growth = 0.16 + 0.84 * Math.pow(Math.min(1, p.maturity * 1.25), 0.8);
-  return base * p.scale * growth * (0.9 + individualFactor(p, 11) * 0.2);
+  return base * p.scale * growth * (0.9 + individualFactor(p, 11) * 0.2) * (p.traits?.leafSize ?? 1);
 }
 
 /**

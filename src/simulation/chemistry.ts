@@ -41,13 +41,24 @@ export const PHOSPHORUS_SHARE = 1 - NITROGEN_SHARE;
  */
 export function phResponse(species: PlantSpecies, ph: number): number {
   const traits = SPECIES_TRAITS[species];
-  const z = (ph - traits.phOptimum) / (traits.phTolerance * 1.5); // calibrated: default soils sit near most optima
+  return phResponseFor(traits.phOptimum, traits.phTolerance, ph);
+}
+
+/** pH response for an individual optimum (species optimum + heritable
+ * phOptimumOffset, tranche 9A). */
+export function phResponseFor(phOptimum: number, phTolerance: number, ph: number): number {
+  const z = (ph - phOptimum) / (phTolerance * 1.5); // calibrated: default soils sit near most optima
   return Math.exp(-z * z);
 }
 
 /** pH stress 0..1 from the response curve (stress ramps below ~0.42). */
 export function phStress(species: PlantSpecies, ph: number): number {
   return clamp((0.42 - phResponse(species, ph)) / 0.42, 0, 1);
+}
+
+/** pH stress for an individual optimum (tranche 9A heritable offset). */
+export function phStressFor(phOptimum: number, phTolerance: number, ph: number): number {
+  return clamp((0.42 - phResponseFor(phOptimum, phTolerance, ph)) / 0.42, 0, 1);
 }
 
 /**

@@ -1,6 +1,6 @@
 import type { TerrariumEngine } from './engine';
 import { renderEcosystemFauna } from './faunaRenderer';
-import { drawAtmosphereShafts as drawAtmosphereShaftsImpl, drawMycelium as drawMyceliumImpl, drawRoots as drawRootsImpl, drawSky as drawSkyImpl, drawSoilSurfaceEdge as drawSoilSurfaceEdgeImpl, drawSubsurfaceSparkles as drawSubsurfaceSparklesImpl, drawSurfaceWater as drawSurfaceWaterImpl } from './sceneRenderer';
+import { drawAtmosphereShafts as drawAtmosphereShaftsImpl, drawChar as drawCharImpl, drawMycelium as drawMyceliumImpl, drawRoots as drawRootsImpl, drawSky as drawSkyImpl, drawSoilSurfaceEdge as drawSoilSurfaceEdgeImpl, drawSubsurfaceSparkles as drawSubsurfaceSparklesImpl, drawSurfaceWater as drawSurfaceWaterImpl } from './sceneRenderer';
 import { drawAgave as drawAgaveImpl, drawAnubias as drawAnubiasImpl, drawBlossom as drawBlossomImpl, drawFern as drawFernImpl, drawGrass as drawGrassImpl, drawLeafShape as drawLeafShapeImpl, drawLily as drawLilyImpl, drawMoss as drawMossImpl, drawMushroom as drawMushroomImpl, drawPlant as drawPlantImpl, drawReed as drawReedImpl } from './floraRenderer';
 import { drawCursor as drawCursorImpl, drawPondCritters as drawPondCrittersImpl, drawRain as drawRainImpl, drawScaleOverlay as drawScaleOverlayImpl, drawSplashes as drawSplashesImpl, drawSpores as drawSporesImpl } from './particleRenderer';
 import { advanceDisplayedSurface, smoothedSurfaceProfile } from './smoothing';
@@ -442,6 +442,7 @@ export class TerrariumRenderer {
       advanceDisplayedSurface(this.displayedSurface, targetProfile);
     }
     this.drawSoilSurfaceEdge(ctx, engine, sx, sy, opts.layer, this.displayedSurface);
+    drawCharImpl(ctx, engine, sx, sy, opts.layer);
 
     // 8. Subsurface roots & Mycelium network
     this.drawRoots(ctx, engine, sx, sy, opts.layer);

@@ -11,7 +11,8 @@ import type { TerrariumEngine } from './engine';
 import { clamp, lerp, MAX_HYPHAE, MAX_RAIN, MAX_SPLASH, MAX_SURFACE_WATER, FLOOD_CYCLE } from './constants';
 import { CELL_AREA, COLUMN_WIDTH, Material, RainDrop, SplashParticle } from './types';
 import { SCALE } from './scale';
-import { tryGerminate } from './plants';
+import { depositImmigrantSeed } from './seedbank';
+import { randomTraits } from './traits';
 import { NITROGEN_SHARE, PHOSPHORUS_SHARE } from './chemistry';
 
 /** Target mean sheet depth (world units) at a sim time; smoothstep ramps. */
@@ -90,7 +91,10 @@ export function updateFloodCycle(engine: TerrariumEngine, dt: number): void {
 
 export function updateRainAndSedimentFlux(engine: TerrariumEngine, dt: number): void {
   const sizeMul = 0.55 + (engine.params.raindropSize / 100) * 1.1;
-  const rainRate = (engine.params.rainfall / 100) * 260;
+  // Effective rainfall: slider mean x front multiplier (9B). Storms
+  // genuinely pour; drought spells genuinely stop the rain.
+  const effRain = engine.effectiveRainfall();
+  const rainRate = (effRain / 100) * 260;
   engine.rainAccumulator += rainRate * dt;
   while (engine.rainAccumulator >= 1 && engine.rain.length < MAX_RAIN) {
     engine.rainAccumulator -= 1;
@@ -98,12 +102,12 @@ export function updateRainAndSedimentFlux(engine: TerrariumEngine, dt: number): 
     // Drop water is budget-calibrated: at default rainfall the input
     // (~3 units/s) roughly balances evaporation + transpiration +
     // drainage instead of flooding every column to its cap.
-    const dropWater = (0.014 + (engine.params.rainfall / 100) * 0.016) * sizeMul;
+    const dropWater = (0.014 + (Math.min(effRain, 110) / 100) * 0.016) * sizeMul;
     engine.rain.push({
       x: engine.rng.weather.next() * (engine.worldWidth + 48) - 24,
       y: -3 - engine.rng.weather.next() * 10,
       vx: windVx * 1.15 + (engine.rng.weather.next() - 0.5) * 2,
-      vy: 44 + (engine.params.rainfall / 100) * 24 + engine.rng.weather.next() * 12,
+      vy: 44 + (Math.min(effRain, 120) / 100) * 24 + engine.rng.weather.next() * 12,
       size: (0.65 + engine.rng.weather.next() * 0.7) * sizeMul * SCALE.rain,
       alpha: 0.24 + engine.rng.weather.next() * 0.42,
       water: dropWater,
@@ -204,7 +208,7 @@ export function handleRainImpact(engine: TerrariumEngine, gx: number, sy: number
     });
   }
 
-  const eros = (engine.params.erosionStrength / 100) * (0.6 + (engine.params.raindropSize / 100) * 0.8);
+  const eros = (engine.params.erosionStrength / 100) * (0.6 + (engine.params.raindropSize / 100) * 0.8) * clamp(engine.climate.rainMul, 0.4, 2.2);
   if (eros > 0.05 && engine.material[i] !== Material.Bedrock && sy > 40) {
     // Slope over one world unit either side, in world units.
     const ly = gx > 1 ? engine.surfaceY[gx - 2] : sy;
@@ -297,7 +301,13 @@ export function updateSplashes(engine: TerrariumEngine, dt: number): void {
       continue;
     }
 
-    if (p.kind === 'petal' || p.kind === 'litter') {
+    if (p.kind === 'smoke' || p.kind === 'ember') {
+      p.vx = lerp(p.vx, engine.getWindAt(p.y) * 0.55, dt * 1.6);
+      p.vy = lerp(p.vy, p.kind === 'smoke' ? -3.2 : -1.2, dt * 1.8);
+    } else if (p.kind === 'ash') {
+      p.vx = lerp(p.vx, engine.getWindAt(p.y) * 0.4, dt * 1.4);
+      p.vy = lerp(p.vy, 15, dt * 2.0);
+    } else if (p.kind === 'petal' || p.kind === 'litter') {
       p.vx = lerp(p.vx, engine.getWindAt(p.y) * 0.65 + Math.sin(engine.simTime * 3 + i) * 3.5, dt * 2.2);
       p.vy = lerp(p.vy, 7.5 + (p.kind === 'litter' ? 4.5 : 0), dt * 2.5);
     } else if (p.kind === 'sediment') {
@@ -325,7 +335,7 @@ export function updateSplashes(engine: TerrariumEngine, dt: number): void {
       engine.splashes.splice(i, 1);
       continue;
     }
-    if (p.kind !== 'water') {
+    if (p.kind !== 'water' && p.kind !== 'smoke' && p.kind !== 'ember') {
       const gx = engine.colAt(p.x);
       if (p.y >= engine.surfaceAt(p.x) - 0.2) {
         const deposited = depositParticle(engine, 
@@ -432,8 +442,11 @@ export function updateSpores(engine: TerrariumEngine, dt: number): void {
           }
           if (!near) engine.spawnFungalSpore(s.x, sy + 4);
         }
-      } else if (s.kind === 'seed' && s.species) {
-        tryGerminate(engine, Math.floor(s.x), s.species);
+      } else if (s.kind === 'seed' && s.species && !s.banked) {
+        // Legacy (pre-9A snapshot) seed particle: it joins the soil
+        // seed bank as accounted background immigration instead of
+        // germinating for free. Banked particles are render-only.
+        depositImmigrantSeed(engine, s.x, s.species, randomTraits(engine.rng.plants));
       }
       engine.spores.splice(i, 1);
     }

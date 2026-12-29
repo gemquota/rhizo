@@ -16,6 +16,15 @@ import { plantScaleFor } from './scale';
 import { createGenet } from './mycelium';
 import { NITROGEN_SHARE, PHOSPHORUS_SHARE } from './chemistry';
 import { updateLightField } from './light';
+import {
+  SEED_SPECIES_INDEX,
+  restoreSeedBank,
+  seedBankBySpecies,
+  serialiseSeedBank,
+  synthesiseSeedBankFromPlants,
+} from './seedbank';
+import { TRAIT_KEYS, centreTraits, clampTraits, hashedTraits, type TraitKey } from './traits';
+import { freshClimate, type ClimateState } from './climate';
 
 // ---------------- SNAPSHOT SAVE / LOAD ----------------
 
@@ -56,6 +65,11 @@ export function serializeSnapshot(engine: TerrariumEngine): WorldSnapshot {
       hydroRowCursor: engine.hydroRowCursor,
     },
     activeFaunaBrush: engine.activeFaunaBrush,
+    seedBank: serialiseSeedBank(engine),
+    drowningStats: JSON.parse(JSON.stringify(engine.drowningStats)) as { total: number; byKind: Record<string, number> },
+    climate: JSON.parse(JSON.stringify(engine.climate)) as ClimateState,
+    charField: round(engine.charField),
+    disturbanceGapField: round(engine.disturbanceGapField),
     ledger: JSON.parse(JSON.stringify(engine.ledger)) as BudgetLedgerState,
     width: engine.width,
     height: engine.height,
@@ -320,6 +334,14 @@ export function restoreSnapshot(engine: TerrariumEngine, input: string | unknown
       if (!Number.isFinite(root.order)) root.order = 0;
     }
     plant.fungalWaterReceived = Number.isFinite(plant.fungalWaterReceived) ? plant.fungalWaterReceived : 0;
+    // Heritable traits (tranche 9A): pre-v5 plants get a deterministic
+    // hashed genome (no RNG consumption, saved sequence preserved).
+    if (!plant.traits || typeof plant.traits !== 'object') {
+      plant.traits = hashedTraits(plant.id, SEED_SPECIES_INDEX[plant.species] ?? 0);
+    } else {
+      plant.traits = clampTraits(plant.traits);
+    }
+    if (!Number.isFinite(plant.seedAccumulator)) plant.seedAccumulator = 0;
   }
 
   // Migrate snapshots taken before fungal genets existed: synthesise a
@@ -414,6 +436,51 @@ export function restoreSnapshot(engine: TerrariumEngine, input: string | unknown
     }
   }
 
+  // Soil seed bank (tranche 9A): v5 restores it exactly; v1-v4
+  // synthesise one from standing plants, and its mass is added to the
+  // ledger's initial storage below so budgets stay closed.
+  let synthesisedBankMass: { carbon: number; nitrogen: number; phosphorus: number } | null = null;
+  if (snap.seedBank) {
+    try {
+      restoreSeedBank(engine, snap.seedBank);
+    } catch {
+      throw new SnapshotError('Snapshot seed bank is corrupt');
+    }
+  } else {
+    synthesisedBankMass = synthesiseSeedBankFromPlants(engine);
+  }
+
+  engine.drowningStats =
+    snap.drowningStats && Number.isFinite(snap.drowningStats.total)
+      ? { total: snap.drowningStats.total, byKind: { ...(snap.drowningStats.byKind ?? {}) } }
+      : { total: 0, byKind: {} };
+  // Weather/disturbance state (v6+); v1-v5 migrate to calm fronts.
+  if (snap.climate && typeof snap.climate === 'object') {
+    const restored = snap.climate as Partial<ClimateState>;
+    const fresh = freshClimate();
+    engine.climate = {
+      ...fresh,
+      ...restored,
+      stats: { ...fresh.stats, ...(restored.stats ?? {}) },
+    } as ClimateState;
+    if (!Array.isArray(engine.climate.stats.recentEvents)) engine.climate.stats.recentEvents = [];
+  } else {
+    engine.climate = freshClimate();
+  }
+  engine.charField.fill(0);
+  engine.disturbanceGapField.fill(0);
+  if (Array.isArray(snap.charField)) {
+    for (let i = 0; i < Math.min(snap.charField.length, engine.charField.length); i++) {
+      const v = snap.charField[i];
+      engine.charField[i] = Number.isFinite(v) ? clamp(v, 0, 1) : 0;
+    }
+  }
+  if (Array.isArray(snap.disturbanceGapField)) {
+    for (let i = 0; i < Math.min(snap.disturbanceGapField.length, engine.disturbanceGapField.length); i++) {
+      const v = snap.disturbanceGapField[i];
+      engine.disturbanceGapField[i] = Number.isFinite(v) ? clamp(v, 0, 1) : 0;
+    }
+  }
   engine.nextHyphaId = snap.counters.nextHyphaId;
   engine.nextColonyId = snap.counters.nextColonyId;
   engine.nextMushroomId = snap.counters.nextMushroomId;
@@ -461,6 +528,11 @@ export function restoreSnapshot(engine: TerrariumEngine, input: string | unknown
         delete legacyLedger.fluxes[key];
       }
     }
+    if (synthesisedBankMass) {
+      engine.ledger.initial.carbon += synthesisedBankMass.carbon;
+      engine.ledger.initial.nitrogen += synthesisedBankMass.nitrogen;
+      engine.ledger.initial.phosphorus += synthesisedBankMass.phosphorus;
+    }
     // Death-cause keys added after a snapshot was taken default to 0.
     const deaths = engine.ledger.plantDeathsByCause;
     deaths.drought = Number.isFinite(deaths.drought) ? deaths.drought : 0;
@@ -469,6 +541,13 @@ export function restoreSnapshot(engine: TerrariumEngine, input: string | unknown
     deaths.senescence = Number.isFinite(deaths.senescence) ? deaths.senescence : 0;
     deaths.shade = Number.isFinite(deaths.shade) ? deaths.shade : 0;
     deaths.ph = Number.isFinite(deaths.ph) ? deaths.ph : 0;
+    deaths.burial = Number.isFinite(deaths.burial) ? deaths.burial : 0;
+    deaths.windthrow = Number.isFinite(deaths.windthrow) ? deaths.windthrow : 0;
+    deaths.fire = Number.isFinite(deaths.fire) ? deaths.fire : 0;
+    deaths.flood = Number.isFinite(deaths.flood) ? deaths.flood : 0;
+    deaths.frost = Number.isFinite(deaths.frost) ? deaths.frost : 0;
+    deaths.heat = Number.isFinite(deaths.heat) ? deaths.heat : 0;
+    deaths.disease = Number.isFinite(deaths.disease) ? deaths.disease : 0;
     engine.ledgerActive = true;
   } else {
     // v1 snapshot: start a fresh ledger from the restored storage.
@@ -518,6 +597,34 @@ export function computeMetrics(engine: TerrariumEngine): SimMetrics {
   }
 
   const avgOrganic = soilCount ? Math.round((oSum / soilCount) * 100) : 0;
+  // Heritable trait means/variances (standing plants) and seed-bank
+  // trait means (count-weighted over cohorts).
+  const traitMeans = centreTraits() as Record<TraitKey, number>;
+  const traitVariances = Object.fromEntries(TRAIT_KEYS.map((k) => [k, 0])) as Record<TraitKey, number>;
+  if (engine.plants.length > 0) {
+    for (const key of TRAIT_KEYS) {
+      let mean = 0;
+      for (const plant of engine.plants) mean += plant.traits[key];
+      mean /= engine.plants.length;
+      let variance = 0;
+      for (const plant of engine.plants) variance += (plant.traits[key] - mean) ** 2;
+      traitMeans[key] = mean;
+      traitVariances[key] = variance / engine.plants.length;
+    }
+  }
+  const bankBySpecies = seedBankBySpecies(engine);
+  const seedBankTotal = Object.values(bankBySpecies).reduce((a, b) => a + b, 0);
+  const seedBankTraitMeans = centreTraits() as Record<TraitKey, number>;
+  if (seedBankTotal > 0) {
+    for (let ti = 0; ti < TRAIT_KEYS.length; ti++) {
+      let weighted = 0;
+      for (let index = 0; index < engine.seedBankCount.length; index++) {
+        const count = engine.seedBankCount[index];
+        if (count > 0) weighted += count * engine.seedBankTraits[index * TRAIT_KEYS.length + ti];
+      }
+      seedBankTraitMeans[TRAIT_KEYS[ti]] = weighted / seedBankTotal;
+    }
+  }
   const elapsedDays = Math.floor(engine.simTime * 1.8);
   const treeCount = speciesCounts.oak + speciesCounts.birch + speciesCounts.pine + speciesCounts.willow + speciesCounts.aspen;
   const aquaticCount = speciesCounts.reed + speciesCounts.anubias + speciesCounts.lily;
@@ -576,6 +683,8 @@ export function computeMetrics(engine: TerrariumEngine): SimMetrics {
     robinCount: engine.robins.length,
     pondCount: engine.pondCritters.length,
     pollinatorCount: engine.pollinators.length,
+    drownings: engine.drowningStats.total,
+    drowningsByKind: { ...engine.drowningStats.byKind },
     avgMoisture: soilCount ? Math.round((mSum / soilCount) * 100) : 0,
     avgOrganic,
     avgNitrogen: soilCount ? Math.round((nSum / soilCount) * 100) : 0,
@@ -599,15 +708,44 @@ export function computeMetrics(engine: TerrariumEngine): SimMetrics {
               : 'Symbiotic',
     budgets: engine.budgetMetrics(),
     budgetFluxes: { ...engine.ledger.fluxes },
-    plantDeaths:
-      (engine.ledger.plantDeathsByCause.burial ?? 0) +
-      engine.ledger.plantDeathsByCause.drought +
-      engine.ledger.plantDeathsByCause.waterlogging +
-      engine.ledger.plantDeathsByCause.starvation +
-      engine.ledger.plantDeathsByCause.senescence +
-      (engine.ledger.plantDeathsByCause.shade ?? 0) +
-      (engine.ledger.plantDeathsByCause.ph ?? 0),
+    plantDeaths: Object.values(engine.ledger.plantDeathsByCause).reduce((a, b) => a + b, 0),
     plantDeathsByCause: { ...engine.ledger.plantDeathsByCause },
+    seedBankTotal,
+    seedBankBySpecies: bankBySpecies,
+    seedRainTotal: engine.seedStats.produced + engine.seedStats.immigrated,
+    animalDispersed: engine.seedStats.animalDispersed,
+    pollinatorSeedSet: engine.seedStats.pollinatorSeedSet,
+    seedProduced: engine.seedStats.produced,
+    seedImmigrated: engine.seedStats.immigrated,
+    seedsGerminated: engine.seedStats.germinated,
+    seedDecayed: engine.seedStats.decayed,
+    seedPredated: engine.seedStats.predated,
+    recruitments: engine.seedStats.recruitments,
+    treeRecruitments: engine.seedStats.treeRecruitments,
+    treeDeaths: engine.seedStats.treeDeaths,
+    extinctions: engine.seedStats.extinctions,
+    recruitmentsBySpecies: { ...engine.seedStats.recruitmentsBySpecies },
+    recentSeedEvents: engine.seedStats.recentEvents.map((e) => ({ ...e })),
+    traitMeans,
+    traitVariances,
+    seedBankTraitMeans,
+    weather: {
+      front: engine.climate.front,
+      frontTimeLeft: engine.climate.frontTimeLeft,
+      rainMul: engine.climate.rainMul,
+      effectiveRainfall: engine.effectiveRainfall(),
+      effectiveCloud: engine.effectiveCloud(),
+      temperatureC: engine.effectiveTemperatureC(),
+      effectiveWind: engine.effectiveWind(),
+      evapMul: engine.effectiveEvapMul(),
+      fireActive: engine.climate.fire !== null,
+      diseaseSpecies: engine.climate.disease?.species ?? null,
+      ashActive: engine.climate.ashTimeLeft > 0,
+    },
+    disturbances: {
+      ...engine.climate.stats,
+      recentEvents: engine.climate.stats.recentEvents.map((e) => ({ ...e })),
+    },
     avgPlantHealth: engine.plants.length ? healthSum / engine.plants.length : 1,
     totalBiomass: biomassSum,
   };

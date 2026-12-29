@@ -41,6 +41,96 @@ function lerp(a: number, b: number, t: number): number {
 // Math.hypot: hypot(dx, dy) >= max(|dx|, |dy|), so a candidate whose
 // axis offset already reaches the current best distance can never be
 // strictly nearer. Scan order, tie-breaking and RNG calls are unchanged.
+
+/**
+ * Heading commitment (tranche 9A flicker fix). Diagnosis: at a
+ * shoreline, target-seeking set dir toward prey across the water every
+ * fauna tick, the water-edge check flipped dir and teleported the
+ * animal back, and the next tick flipped it again — facing reversed
+ * at tick rate with ~zero displacement (worst for slugs/snails fully
+ * underwater, where the water check fired every tick). Now a heading
+ * reversal requires the commitment cooldown to have expired, water
+ * edges flip once with a long cooldown and no teleport, and prey
+ * across deep water is not chased.
+ */
+export interface HeadingState { dir: number; turnCooldown?: number }
+export function commitDir(e: HeadingState, desired: number, dt: number, commitSeconds = 0.9): boolean {
+  e.turnCooldown = Math.max(0, (e.turnCooldown ?? 0) - dt);
+  if (desired === e.dir) return false;
+  if ((e.turnCooldown ?? 0) > 0) return false;
+  e.dir = desired;
+  e.turnCooldown = commitSeconds;
+  return true;
+}
+/** Random heading flip, gated by the same commitment cooldown. */
+function maybeFlip(e: HeadingState, dt: number, ratePerSecond: number, rngNext: () => number): void {
+  e.turnCooldown = Math.max(0, (e.turnCooldown ?? 0) - dt);
+  if ((e.turnCooldown ?? 0) <= 0 && rngNext() < ratePerSecond * dt) {
+    e.dir *= -1;
+    e.turnCooldown = 1.4;
+  }
+}
+
+/**
+ * Drowning / escape (tranche 9A). Air-breathers caught in surface
+ * water panic-swim up and toward the nearest shallower shore; breath
+ * only runs out while the body is still below the surface, so shallow
+ * water is escapable and floodplain sheet floods (which animals ride
+ * out floating/clinging at the surface) are not mass drownings. Deep
+ * water with a long swim up, or water deeper than the species can
+ * float in, drowns after the species breath tolerance. Frogs,
+ * flatworms, pond critters and worms (skin breathing) are exempt.
+ * Returns 'dead' | 'escaping' | null (not in water).
+ */
+export interface BreathState { x: number; y: number; dir: number; submergedTime?: number; turnCooldown?: number }
+export const BREATH_TOLERANCE: Record<string, number> = {
+  slug: 22, snail: 45, cockroach: 30, woodlouse: 12, termite: 20,
+  millipede: 15, centipede: 10, ground_beetle: 18, spider: 14,
+  mole: 25, wombat: 35, quoll: 30, robin: 8, springtail: 6,
+};
+export function updateBreath(
+  engine: TerrariumEngine,
+  e: BreathState,
+  kind: string,
+  dt: number,
+  opts: { depthThreshold?: number; swimSpeed?: number; maxFloatDepth?: number; carcassOrganic?: number } = {},
+): 'dead' | 'escaping' | null {
+  const depth = engine.surfaceWaterAt(e.x);
+  const threshold = opts.depthThreshold ?? 0.8;
+  const waterSurfaceY = engine.surfaceAt(e.x) - depth;
+  if (depth <= threshold) {
+    e.submergedTime = 0;
+    return null;
+  }
+  const tolerance = BREATH_TOLERANCE[kind] ?? 15;
+  const maxFloat = opts.maxFloatDepth ?? 6;
+  const swimSpeed = opts.swimSpeed ?? 1.6;
+  // Panic swim up toward the surface and toward shallower water.
+  const leftDepth = engine.surfaceWaterAt(clamp(e.x - 9, 2, engine.worldWidth - 3));
+  const rightDepth = engine.surfaceWaterAt(clamp(e.x + 9, 2, engine.worldWidth - 3));
+  if (Math.abs(leftDepth - rightDepth) > 0.15) {
+    commitDir(e, leftDepth < rightDepth ? -1 : 1, dt, 1.6);
+  }
+  e.x = clamp(e.x + e.dir * swimSpeed * 1.7 * dt, 3, engine.worldWidth - 4);
+  const newSurfaceY = engine.surfaceAt(e.x) - engine.surfaceWaterAt(e.x);
+  if (e.y > newSurfaceY) e.y = Math.max(newSurfaceY, e.y - swimSpeed * dt);
+  const headUnder = e.y > newSurfaceY + 0.35;
+  const tooDeepToFloat = engine.surfaceWaterAt(e.x) > maxFloat;
+  if (headUnder || tooDeepToFloat) {
+    e.submergedTime = (e.submergedTime ?? 0) + dt * (tooDeepToFloat && !headUnder ? 0.55 : 1);
+  } else {
+    e.submergedTime = Math.max(0, (e.submergedTime ?? 0) - dt * 2.5);
+  }
+  if ((e.submergedTime ?? 0) >= tolerance) {
+    engine.drowningStats.total++;
+    engine.drowningStats.byKind[kind] = (engine.drowningStats.byKind[kind] ?? 0) + 1;
+    const ci = engine.cellIndexAt(e.x, engine.surfaceAt(e.x) + 1);
+    engine.faunaDeposit(ci, opts.carcassOrganic ?? 0.08, (opts.carcassOrganic ?? 0.08) * 0.8, 'carcassReturn');
+    return 'dead';
+  }
+  return 'escaping';
+}
+
 export function stepEcosystemFauna(engine: TerrariumEngine, dt: number): void {
   const W = engine.worldWidth;
   const H = engine.worldHeight;
@@ -319,13 +409,16 @@ export function stepEcosystemFauna(engine: TerrariumEngine, dt: number): void {
   for (let i = engine.slugs.length - 1; i >= 0; i--) {
     const sl = engine.slugs[i];
     sl.phase += dt * 3.0;
-    sl.x += sl.dir * sl.speed * dt;
-    const gx = clamp(Math.floor(sl.x), 2, W - 3);
-    if (sl.x < 5 || sl.x > W - 6 || engine.surfaceWaterAt(gx) > 0.6) {
-      sl.dir *= -1;
-      sl.x = clamp(sl.x + sl.dir * 1.5, 4, W - 5);
-    } else if (engine.rng.fauna.next() < 0.08 * dt) {
-      sl.dir *= -1;
+    const breath = updateBreath(engine, sl, 'slug', dt, { depthThreshold: 0.7, swimSpeed: 1.1, carcassOrganic: 0.07 });
+    if (breath === 'dead') { engine.slugs.splice(i, 1); continue; }
+    if (breath === 'escaping') continue;
+    const nx = sl.x + sl.dir * sl.speed * dt;
+    if (nx < 5 || nx > W - 6 || engine.surfaceWaterAt(nx) > 0.7) {
+      // Shoreline: turn once, commit, no teleport ping-pong.
+      commitDir(sl, -sl.dir, dt, 2.4);
+    } else {
+      sl.x = nx;
+      maybeFlip(sl, dt, 0.08, () => engine.rng.fauna.next());
     }
     sl.y = engine.surfaceAt(sl.x);
     const ci = engine.cellIndexAt(sl.x, sl.y);
@@ -338,15 +431,19 @@ export function stepEcosystemFauna(engine: TerrariumEngine, dt: number): void {
     }
   }
 
-  for (const sn of engine.snails) {
+  for (let i = engine.snails.length - 1; i >= 0; i--) {
+    const sn = engine.snails[i];
+    const breath = updateBreath(engine, sn, 'snail', dt, { depthThreshold: 0.8, swimSpeed: 0.9, carcassOrganic: 0.09 });
+    if (breath === 'dead') { engine.snails.splice(i, 1); continue; }
+    if (breath === 'escaping') continue;
     sn.retracted = Math.max(0, sn.retracted - dt * 0.5);
     if (sn.retracted > 0.2) continue;
     sn.phase += dt * 2.0;
-    sn.x += sn.dir * sn.speed * dt;
-    const gx = clamp(Math.floor(sn.x), 2, W - 3);
-    if (sn.x < 5 || sn.x > W - 6 || engine.surfaceWaterAt(gx) > 0.6) {
-      sn.dir *= -1;
-      sn.x = clamp(sn.x + sn.dir * 1.5, 4, W - 5);
+    const nx = sn.x + sn.dir * sn.speed * dt;
+    if (nx < 5 || nx > W - 6 || engine.surfaceWaterAt(nx) > 0.8) {
+      commitDir(sn, -sn.dir, dt, 2.4);
+    } else {
+      sn.x = nx;
     }
     sn.y = engine.surfaceAt(sn.x);
   }
@@ -362,6 +459,11 @@ export function stepEcosystemFauna(engine: TerrariumEngine, dt: number): void {
     if (a.energy <= 0.05) {
       engine.arthropods.splice(i, 1);
       continue;
+    }
+    if (!a.underground) {
+      const breath = updateBreath(engine, a, a.kind, dt, { depthThreshold: 0.55, swimSpeed: 2.0, carcassOrganic: 0.05 });
+      if (breath === 'dead') { engine.arthropods.splice(i, 1); continue; }
+      if (breath === 'escaping') continue;
     }
 
     // Defensive curl check for woodlice & millipedes near predators!
@@ -384,9 +486,7 @@ export function stepEcosystemFauna(engine: TerrariumEngine, dt: number): void {
     if (a.kind === 'termite' && a.underground) {
       const gx = clamp(Math.floor(a.x), 2, W - 3);
       const sy = engine.surfaceAt(gx);
-      if (engine.rng.fauna.next() < 0.28 * dt) {
-        a.dir *= -1;
-      }
+      maybeFlip(a, dt, 0.28, () => engine.rng.fauna.next());
       a.x = clamp(a.x + a.dir * a.speed * dt, 6, W - 7);
       const ty = a.targetY ?? sy + 9;
       a.y = clamp(a.y + (ty - a.y) * dt * 0.5 + Math.sin(a.phase * 0.4) * dt * 1.4, sy + 2.5, Math.min(H - 12, sy + 24));
@@ -563,7 +663,7 @@ export function stepEcosystemFauna(engine: TerrariumEngine, dt: number): void {
       }
     } else {
       // Detritivores eat leaf litter humus
-      if (engine.rng.fauna.next() < 0.22 * dt) targetDir = -a.dir;
+      if ((a.turnCooldown ?? 0) <= 0 && engine.rng.fauna.next() < 0.22 * dt) targetDir = -a.dir;
       const gx = clamp(Math.floor(a.x), 0, W - 1);
       const ci = engine.cellIndexAt(a.x, engine.surfaceAt(a.x));
       if (engine.material[ci] === Material.Litter || engine.organic[ci] > 0.25) {
@@ -572,12 +672,18 @@ export function stepEcosystemFauna(engine: TerrariumEngine, dt: number): void {
       }
     }
 
-    a.dir = targetDir;
-    a.x += a.dir * a.speed * speedMul * dt;
-    const gx = clamp(Math.floor(a.x), 2, W - 3);
-    if (a.x < 4 || a.x > W - 5 || engine.surfaceWaterAt(gx) > 0.5) {
-      a.dir *= -1;
-      a.x = clamp(a.x + a.dir * 2.0, 4, W - 5);
+    // Heading commitment: target changes cannot reverse facing until
+    // the cooldown expires, and prey across deep water is not chased
+    // (the shoreline ping-pong that flickered facing every tick).
+    const preyAcrossWater =
+      targetDir !== a.dir && engine.surfaceWaterAt(clamp(a.x + targetDir * 5, 2, W - 3)) > 0.55;
+    if (!preyAcrossWater) commitDir(a, targetDir, dt, 0.9);
+    else a.turnCooldown = Math.max(0, (a.turnCooldown ?? 0) - dt);
+    const nx = a.x + a.dir * a.speed * speedMul * dt;
+    if (nx < 4 || nx > W - 5 || engine.surfaceWaterAt(nx) > 0.55) {
+      commitDir(a, -a.dir, dt, 2.4);
+    } else {
+      a.x = nx;
     }
     a.y = engine.surfaceAt(a.x);
   }
@@ -589,6 +695,20 @@ export function stepEcosystemFauna(engine: TerrariumEngine, dt: number): void {
     m.phase += dt * 7.5;
     m.stateTimer -= dt;
     m.energy -= dt * 0.0045;
+    if (m.kind !== 'mole') {
+      const breath = updateBreath(engine, m, m.kind, dt, {
+        depthThreshold: 1.6, swimSpeed: 3.2, maxFloatDepth: 14, carcassOrganic: 0.5,
+      });
+      if (breath === 'dead') { engine.mammals.splice(i, 1); continue; }
+      if (breath === 'escaping') continue;
+    } else if (engine.surfaceWaterAt(m.x) > 2.5 && m.y > engine.surfaceAt(m.x) - engine.surfaceWaterAt(m.x) + 0.35) {
+      // Flooded burrow: mole swims up/out; breath runs while submerged.
+      const breath = updateBreath(engine, m, 'mole', dt, {
+        depthThreshold: 2.5, swimSpeed: 2.6, maxFloatDepth: 14, carcassOrganic: 0.25,
+      });
+      if (breath === 'dead') { engine.mammals.splice(i, 1); continue; }
+      if (breath === 'escaping') continue;
+    }
 
     if (m.kind === 'mole') {
       // Subsoil fossorial tunnel digger hunting worms, termites, millipedes, centipedes
@@ -669,7 +789,8 @@ export function stepEcosystemFauna(engine: TerrariumEngine, dt: number): void {
       }
       m.x = nx;
       m.y = ny;
-      m.dir = Math.cos(m.angle) >= 0 ? 1 : -1;
+      if (Math.cos(m.angle) > 0.25) m.dir = 1;
+      else if (Math.cos(m.angle) < -0.25) m.dir = -1;
 
       // Carve dark mole tunnel footprint into burrowField
       for (let dy = -1; dy <= 1; dy++) {
@@ -695,7 +816,7 @@ export function stepEcosystemFauna(engine: TerrariumEngine, dt: number): void {
 
       if (m.state === 'flee') {
         const dx = m.burrowX - m.x;
-        m.dir = dx >= 0 ? 1 : -1;
+        if (Math.abs(dx) > 1.5) commitDir(m, dx >= 0 ? 1 : -1, dt, 0.7);
         m.x += m.dir * m.speed * 1.65 * dt;
         m.y = lerp(m.y, m.burrowY, dt * 1.8);
         if (Math.hypot(m.burrowX - m.x, m.burrowY - m.y) < 3.5 || m.stateTimer <= 0) {
@@ -711,11 +832,10 @@ export function stepEcosystemFauna(engine: TerrariumEngine, dt: number): void {
         }
       } else {
         // Surface grazing on grass/moss
-        if (engine.rng.fauna.next() < 0.14 * dt) m.dir *= -1;
+        maybeFlip(m, dt, 0.14, () => engine.rng.fauna.next());
         const nx = clamp(m.x + m.dir * m.speed * dt, 8, W - 9);
-        const ngx = Math.floor(nx);
-        if (engine.surfaceWaterAt(ngx) > 0.6) {
-          m.dir *= -1;
+        if (engine.surfaceWaterAt(nx) > 1.0) {
+          commitDir(m, -m.dir, dt, 2.4);
         } else {
           m.x = nx;
         }
@@ -828,7 +948,7 @@ export function stepEcosystemFauna(engine: TerrariumEngine, dt: number): void {
 
       const spdMul = preyKind ? 1.5 : 0.9;
       if (preyKind && preyIdx >= 0) {
-        m.dir = targetX >= m.x ? 1 : -1;
+        if (Math.abs(targetX - m.x) > 1.2) commitDir(m, targetX >= m.x ? 1 : -1, dt, 0.7);
         m.state = 'hunt';
         if (bestDist < 5.0 && m.stateTimer <= 0) {
           if (preyKind === 'frog') engine.frogs.splice(preyIdx, 1);
@@ -844,12 +964,12 @@ export function stepEcosystemFauna(engine: TerrariumEngine, dt: number): void {
         }
       } else {
         m.state = 'forage';
-        if (engine.rng.fauna.next() < 0.12 * dt) m.dir *= -1;
+        maybeFlip(m, dt, 0.12, () => engine.rng.fauna.next());
       }
 
       const nx = clamp(m.x + m.dir * m.speed * spdMul * dt, 6, W - 7);
       if (engine.surfaceWaterAt(nx) > 1.2) {
-        m.dir *= -1;
+        commitDir(m, -m.dir, dt, 2.4);
       } else {
         m.x = nx;
       }
@@ -945,9 +1065,25 @@ export function stepEcosystemFauna(engine: TerrariumEngine, dt: number): void {
   }
 
   // -------- 8. ROBINS (avian predator of worms, slugs, snails, bugs, millipedes, centipedes) --------
-  for (const r of engine.robins) {
+  for (let i = engine.robins.length - 1; i >= 0; i--) {
+    const r = engine.robins[i];
     r.wingPhase += dt * (r.state === 'fly' ? 28 : 4);
     r.stateTimer -= dt;
+    if (r.state !== 'fly' && r.state !== 'perch') {
+      const breath = updateBreath(engine, r, 'robin', dt, {
+        depthThreshold: 0.9, swimSpeed: 4.5, maxFloatDepth: 10, carcassOrganic: 0.18,
+      });
+      if (breath === 'dead') { engine.robins.splice(i, 1); continue; }
+      if (breath === 'escaping') {
+        // Panic takeoff from the water surface once afloat.
+        if ((r.submergedTime ?? 0) <= 0) {
+          r.state = 'fly';
+          r.targetX = clamp(r.x + r.dir * 40, 18, W - 18);
+          r.targetY = Math.max(24, engine.surfaceAt(r.targetX) - 30);
+        }
+        continue;
+      }
+    }
 
     if (r.state === 'fly') {
       const dx = r.targetX - r.x;
@@ -960,10 +1096,10 @@ export function stepEcosystemFauna(engine: TerrariumEngine, dt: number): void {
         r.vx = 0;
         r.vy = 0;
       } else {
-        const spd = 24; // smaller bird, slightly slower flight
+        const spd = 24 * (Math.abs(engine.effectiveWind()) > 62 ? 0.55 : 1); // storm flight is laboured
         r.vx = lerp(r.vx, (dx / d) * spd, dt * 3.0);
         r.vy = lerp(r.vy, (dy / d) * spd, dt * 3.0);
-        r.dir = r.vx >= 0 ? 1 : -1;
+        if (Math.abs(r.vx) > 2.5) commitDir(r, r.vx >= 0 ? 1 : -1, dt, 0.6);
         r.x = clamp(r.x + r.vx * dt, 6, W - 7);
         r.y = clamp(r.y + r.vy * dt, 18, engine.surfaceAt(r.x));
       }
@@ -974,7 +1110,7 @@ export function stepEcosystemFauna(engine: TerrariumEngine, dt: number): void {
       }
     } else {
       // Hop along ground hunting mollusks, bugs, shallow worms
-      if (engine.rng.fauna.next() < 0.7 * dt) r.dir = engine.rng.fauna.next() < 0.5 ? -1 : 1;
+      maybeFlip(r, dt, 0.45, () => engine.rng.fauna.next());
       const nx = clamp(r.x + r.dir * 6.5 * dt, 8, W - 9);
       if (engine.surfaceWaterAt(nx) > 0.8) {
         r.state = 'fly';

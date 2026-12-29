@@ -593,6 +593,337 @@ chemistry updates every fourth step at doubled rate; snapshot JSON
 roughly quadrupled; visual look (root attachment, flatworm size,
 orientation layouts) needs a live check.
 
+## Seed bank, heritable traits, turnover (tranche 9A)
+
+Version 0.9.0, snapshot v5. The tranche-9 audit found the ecology
+compositionally frozen: colonisation picked a species from soil
+conditions, nothing inherited anything, trees never died or recruited,
+and the plant cap filled with moss/grass. Tranche 9A replaces that
+with parent-driven reproduction.
+
+### Design
+
+- **Seed rain** (`src/simulation/seedbank.ts`): mature plants set seed
+  at a species-specific rate gated by maturity, health, season, light
+  and — for wildflower/agave/shrub/bush/vine — pollinator availability
+  (slider + live pollinators). Each seed is paid for from the parent's
+  biomass and N/P stores through named ledger fluxes
+  (`carbon.seedProduction`, `biomass.seedProduction`,
+  `nitrogen/phosphorus.seedProduction`); seed-bank mass is recomputed
+  into budget storage, so closure still holds. Dispersal kernels are
+  species-specific: wind (birch/pine/aspen/grass/moss/fern, shifted by
+  the wind parameter), animal (oak/shrub/bush/agave, occasional long
+  jumps, boosted by robins/mammals), gravity (short drop) and water
+  (willow/reed/anubias/lily drift toward wetter columns). The
+  seed-dispersal slider scales kernel width.
+- **Soil seed bank**: one cohort per grid column x species (count,
+  mean age, dormancy remaining, count-weighted mean genome, last
+  parent). Seeds go dormant, decay back to soil carbon/N/P
+  (`*.seedDecay`), and are predated by robins/mammals/arthropods/slugs
+  (`*.seedPredation`, 70% of carbon respired). Germination is gated by
+  moisture, light (shade-tolerant species keep a floor), individual
+  pH optimum, temperature, season, soil organic matter (trees need
+  it), disturbance gaps (stamped where a tree/understory plant dies)
+  and seed size. Recruitment reserves slots: grass/moss cap at 20 and
+  stop well below the 110 plant cap, aquatics cap at 10-12, trees may
+  use the last slots — the cap no longer fills with ground-cover
+  filler. A seedling's stocks are sourced seed-first, then drawn from
+  soil organic/N/P and surface water through named fluxes
+  (`*.seedGermination`, `*.seedlingSoilSubsidy`, `*.seedlingUptake`,
+  `water.seedlingUptake`).
+- **Background immigration** is the only non-parent source: a pioneer
+  mix (moss/grass/wildflower/fern/birch/shrub/reed) arriving as seeds
+  into the bank at a mean interval of 45 sim-seconds per seed at
+  seed-dispersal 52 in an established world (rate scales with the
+  slider, x5 while fewer than 8 plants stand, zero when the slider is
+  zero). That is what lets Empty World and Fresh Bedrock colonise;
+  everything else is seed rain from standing parents. Local
+  extinction is possible and recorded when the last standing plant of
+  a species dies (its bank may still bring it back).
+- **Heritable traits** (`src/simulation/traits.ts`): ten bounded
+  traits per plant — growth rate, shade/wet/drought tolerance offsets,
+  pH optimum offset, leaf size, root depth, root spread, seed size
+  (size/number tradeoff) and lifespan factor. Offspring inherit the
+  parental mean (second parent mixed in for outcrossing species when
+  pollinators or wind make it plausible) plus bounded mutation;
+  clonal offspring mutate weakly. Traits feed physiology (stress,
+  transpiration, photosynthesis), morphology (leaf size, root fan
+  spread/depth) and seed economics, so selection emerges. Preset
+  flora start with standing trait variation; the bank stores each
+  cohort's mean genome, so the bank itself evolves.
+- **Turnover**: shade self-thinning (deeply shaded plants lose health,
+  seedlings fastest), shorter birch/willow/aspen lifespans combined
+  with lifespan-factor variation, and gap-stamped germination make
+  tree deaths and tree recruitment both happen over long runs.
+- **Mutualism is visible**: pollinators working near a plant raise
+  its seed set beyond background availability, animal-dispersed
+  species get long jumps boosted by robins/mammals, and the drawer +
+  experiment CSV count animal-carried seeds and pollinator-set seeds.
+- **Diagnostics**: the control drawer shows bank size by species, seed
+  rain (produced + immigrant), germinated/decayed/predated counts,
+  recruitments, tree recruitments/deaths, extinctions, trait means
+  and recent recruitment/extinction events. Experiment metrics/CSV
+  gain seed-bank, seed-rain, germination, recruitment, extinction,
+  drowning and trait mean/variance columns.
+- **Snapshot v5** stores the sparse seed bank, plant traits and
+  drowning stats. v1-v4 snapshots migrate: traits are synthesised
+  deterministically from plant ids (no RNG consumed) and a seed bank
+  is synthesised around standing plants, with its mass added to the
+  ledger's initial storage so closure is preserved. Seed codes are
+  unchanged. Experiment clones remain bit-identical including bank,
+  traits and RNG states.
+
+### Live bug fixes folded into 9A
+
+- **Animal heading flicker**: shoreline ping-pong (target across
+  water, edge check flipping direction every tick) is fixed with
+  heading commitment — a minimum interval between facing reversals,
+  turn-once at habitat edges without teleporting, prey across deep
+  water no longer chased, robin/mole facing hysteresis. An invariant
+  test bounds reversals under an oscillating target.
+- **Drowning**: air-breathers submerged beyond a species breath
+  tolerance (robin 8s ... snail 45s) drown, after panic-swimming
+  toward the surface/shore; floating in shallow sheet water is safe,
+  deep water is not. Frogs, flatworms and worms are exempt;
+  springtails ride the surface film; moles evacuate flooded burrows.
+  Carcasses return nutrients via `*.carcassReturn` fluxes and
+  drownings are counted in diagnostics.
+- **Concave water**: connected surface water now levels to a flat
+  equipotential each hydrology tick (volume-conserving bisection per
+  contiguous wet run), replacing slow pairwise diffusion that left
+  bowls under per-column rain/evaporation. Rendering keeps only a
+  tiny meniscus at pool edges.
+- **Floating reeds**: basal species (reed/grass/fern/moss/anubias/
+  lily/agave/shrub/bush) sprout from the crown anchored in the
+  substrate instead of the tip of the first stem segment, so stems
+  are continuous from roots through water to air; rising water
+  elongates emergent stems, it never lifts the plant.
+
+### Calibration
+
+All 6 presets at defaults, seeds `audit-1` / `tranche9-b`, single
+runs sampled at 600 and 1800 sim-seconds. Closure is the worst
+budget closureRelative. TreeRec counts seed + clonal (aspen)
+recruitment.
+
+600 sim-seconds:
+
+| preset | seed | plants | trees | treeRec/death | bank | rain | germ | ext | drown | health | biomass | closure |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| basin | audit-1 | 80 | 8->9 | 1/0 | 1220 | 1196 | 26 | 0 | 0 | 0.88 | 93 | 1.6e-6 |
+| basin | tranche9-b | 84 | 8->9 | 2/1 | 1216 | 1185 | 22 | 1 | 2 | 0.86 | 91 | 1.0e-5 |
+| oldgrowth | audit-1 | 76 | 8->8 | 0/0 | 1115 | 1093 | 25 | 0 | 0 | 0.86 | 128 | 1.7e-6 |
+| oldgrowth | tranche9-b | 83 | 8->8 | 0/0 | 1225 | 1229 | 33 | 0 | 0 | 0.87 | 121 | 1.4e-6 |
+| floodplain | audit-1 | 86 | 10->13 | 3/0 | 1270 | 1687 | 13 | 1 | 1 | 0.94 | 228 | 1.2e-5 |
+| floodplain | tranche9-b | 89 | 10->14 | 4/0 | 1199 | 1585 | 18 | 1 | 2 | 0.94 | 237 | 5.4e-6 |
+| terrace | audit-1 | 49 | 3->5 | 2/0 | 817 | 829 | 31 | 1 | 0 | 0.76 | 40 | 1.1e-6 |
+| terrace | tranche9-b | 43 | 3->3 | 0/0 | 854 | 883 | 31 | 0 | 0 | 0.80 | 30 | 4.2e-6 |
+| barren | audit-1 | 43 | 0->2 | 4/2 | 606 | 666 | 57 | 0 | 0 | 0.71 | 9 | 1.9e-5 |
+| barren | tranche9-b | 38 | 0->2 | 3/1 | 657 | 712 | 49 | 1 | 0 | 0.72 | 8 | 5.3e-6 |
+| empty | audit-1 | 49 | 0->0 | 1/1 | 677 | 846 | 37 | 2 | 0 | 0.96 | 8 | 4.8e-6 |
+| empty | tranche9-b | 57 | 0->2 | 2/0 | 625 | 796 | 47 | 1 | 0 | 0.99 | 17 | 1.2e-6 |
+
+1800 sim-seconds (same runs continued):
+
+| preset | seed | plants | trees | treeRec/death | deaths | bank | germ | ext | drown | health | biomass | closure |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| basin | audit-1 | 57 | 8->4 | 5/9 | 145 | 1275 | 124 | 8 | 0 | 0.75 | 115 | 3.5e-6 |
+| basin | tranche9-b | 62 | 8->3 | 3/8 | 137 | 1370 | 115 | 8 | 2 | 0.67 | 104 | 1.2e-5 |
+| oldgrowth | audit-1 | 63 | 8->7 | 3/4 | 139 | 1356 | 128 | 3 | 0 | 0.70 | 185 | 4.0e-6 |
+| oldgrowth | tranche9-b | 61 | 8->5 | 3/6 | 134 | 1719 | 124 | 5 | 0 | 0.76 | 170 | 3.3e-6 |
+| floodplain | audit-1 | 82 | 10->16 | 10/4 | 114 | 1533 | 70 | 4 | 3 | 0.81 | 404 | 1.3e-5 |
+| floodplain | tranche9-b | 86 | 10->15 | 10/5 | 114 | 1481 | 77 | 1 | 3 | 0.92 | 379 | 4.0e-6 |
+| terrace | audit-1 | 41 | 3->1 | 3/5 | 94 | 1174 | 115 | 5 | 0 | 0.68 | 27 | 4.8e-6 |
+| terrace | tranche9-b | 56 | 3->1 | 5/7 | 102 | 1254 | 137 | 5 | 0 | 0.72 | 50 | 4.6e-6 |
+| barren | audit-1 | 50 | 0->0 | 5/5 | 108 | 1345 | 156 | 5 | 0 | 0.67 | 10 | 6.7e-6 |
+| barren | tranche9-b | 47 | 0->0 | 4/4 | 104 | 1387 | 147 | 3 | 0 | 0.79 | 8 | 1.3e-5 |
+| empty | audit-1 | 67 | 0->1 | 2/1 | 74 | 2171 | 119 | 3 | 0 | 0.90 | 15 | 6.1e-6 |
+| empty | tranche9-b | 60 | 0->2 | 3/1 | 80 | 1964 | 105 | 1 | 0 | 0.86 | 36 | 6.6e-6 |
+
+Composition/turnover evidence: every forested preset has nonzero
+tree recruitment AND tree deaths by 1800s; plant deaths 94-145 with
+70-156 germinations, so composition genuinely turns over (contrast
+the frozen audit). Grass and moss each cap at 16 and the 110 plant
+cap is never reached in forest presets, so the cap is not ground-
+cover filler; e.g. basin audit-1 at 1800s is oak1 birch1 pine2
+shrub4 bush2 grass16 fern3 vine3 agave6 reed3 moss16. Empty World
+colonises from immigration alone (49-57 plants by 600s). Floodplain
+stays viable with 1-3 drownings total (no mass drowning). Honest
+weaknesses: basin/oldgrowth ponds shrink over 1800s and willow +
+anubias/lily are lost there (reed persists reduced); terrace/barren
+run drought-stressed (health 0.67-0.79, drought the leading death
+cause); wildflower is lost in some runs. Golden fingerprints were
+updated deliberately for 9A (basin 711586f6, oldgrowth 26d94f7f).
+
+Performance: benchmark basin 1.75 ms/step (tranche 8: 1.62; cold
+1800-step benchmark), warm profile basin 1.52 ms/step with the seed
+bank at 0.021 ms/step (1.4% of step). Other presets 0.17-1.03
+ms/step benchmark. Speed controls unchanged.
+
+### Limitations
+
+- The bank stores one mean genome per column x species cohort, not
+  per-seed genomes; within-cohort genetic variance is represented by
+  mutation at germination/production, not stored.
+- Seed predation is a pressure rate from fauna counts, not individual
+  foraging; animal dispersal is a kernel, not gut-passage simulation.
+- Wind only biases the dispersal kernel modestly; full weather
+  (storms, drought years, disturbance events) is tranche 9B.
+- Trait selection is real but slow: 1800 sim-seconds shows turnover
+  and recruitment, not large trait-mean shifts.
+
+
+
+## Weather fronts and disturbances (tranche 9B)
+
+Version 0.10.0 (minor bump: new systems, new parameters, snapshot
+format change), snapshot v6. The tranche-8/9A audit found wind
+decorative (biomass 67.7/66.7/67.2 across wind -100/0/+100) and
+weather constant. Tranche 9B makes the atmosphere sliders means and
+adds a front system plus disturbances on top.
+
+### Design
+
+- **Fronts** (`src/simulation/climate.ts`): calm / wet / storm /
+  windy / drought / heatwave / frost fronts lasting 20-50
+  sim-seconds, weighted by season and by the slider means (a cold
+  mean gets more frost, a wet mean more storms), smoothed over ~5s
+  transitions. Effective rainfall/cloud/temperature/wind/evaporation
+  are read through `engine.effective*()` everywhere the old code read
+  params, so rain, light, soil evaporation, transpiration, seed
+  dispersal, pollinator flight and rendering all move coherently.
+  `weatherVariability` 0 restores constant slider weather exactly;
+  experiment treatments still work because they move the means.
+  Two new parameters, `disturbanceFrequency` and
+  `disturbanceIntensity`, scale rare-event rolls and severity.
+  All randomness uses a dedicated `climate` RNG stream.
+- **Wind bites**: the wind-dispersal kernel shifts a full
+  dispersal-scale downwind at wind +/-100 and widens; evaporation and
+  transpiration scale with |wind|; canopy sway amplitude/frequency
+  follow effective wind; storm wind throws tall/old/shallow-rooted
+  trees (saturated soil and low health raise vulnerability) and
+  sheds branches as litter; dry unbound litter and surface seeds
+  creep downwind and pile against bound ground; bare dry sediment
+  wind-erodes while root/hyphal-bound sediment resists; pollinators
+  are grounded by storm wind/heavy rain/cold (seed set falls) and
+  robins fly laboured in storms.
+- **Disturbances**: windthrow (gap-stamped for seed-bank recovery),
+  fire where fuel is dry under drought/heat (spreads downwind,
+  ledger combustion `carbon.fireCombustion`, N volatilisation, ash
+  N/P return, char surface, smoke/embers, species resprouting,
+  heat-cued dormancy release, surface seed kill), flood scour of
+  bare patches plus seedling uprooting beyond the floodplain cycle,
+  frost and heat damage by species sensitivity, species-specific
+  density-dependent disease outbreaks, invasive migration pulses
+  (seed rain from the upwind edge into the bank) and volcanic ash
+  fall (P-rich sediment input, surface pH shift, light dimming,
+  burial). Deaths by cause extend to windthrow/fire/flood/frost/
+  heat/disease; every mass flow is ledger-accounted. The drawer
+  shows current front/conditions, disturbance counters and a recent
+  event log; experiment metrics/CSV gain weather and disturbance
+  columns, and quick treatments add storm/fire/drought/frost/calm
+  regimes.
+- **Recovery**: windthrow/fire/flood stamp a disturbance-gap field;
+  seed-bank recruitment inside it is counted
+  (`disturbances.gapRecruitments`), so gap recovery is measurable
+  rather than assumed.
+- **Snapshot v6** stores climate state, char and disturbance-gap
+  fields. v1-v5 snapshots migrate to calm fronts with defaulted new
+  parameters and a seed-derived climate RNG stream. Experiment
+  clones remain bit-identical including climate.
+- **Mycelium economy fix**: the fungi-on/off biomass test flipped on
+  rerun (141.230 vs 141.580). Root cause included a conductance
+  leak: mycorrhizal-flagged roots kept a +38% nutrient conductance
+  base even with fungi switched off, contradicting the earned-
+  conductance design. The base now equals unflagged roots and the
+  advantage is entirely support-scaled (see calibration).
+
+### Calibration
+
+All 6 presets at defaults, seeds `audit-1` / `tranche9-b`, sampled
+at 600 and continued to 1800 sim-seconds. No weather wipeouts;
+turnover (tree recruitment + deaths, germinations 80-156 by 1800s)
+continues everywhere; worst budget closure 2.7e-5 (most ~1e-6).
+
+| preset | seed | 600s plants/trees/bio | 1800s plants/trees/bio | notable by 1800s |
+|---|---|---|---|---|
+| basin | audit-1 | 80 / 9 / 82 | 48 / 6 / 85 | 4 storms, 6 droughts, 7 frosts, 1 windthrow, 2 ash falls, gapRec 3 |
+| basin | tranche9-b | 82 / 7 / 79 | 63 / 5 / 77 | 2 windthrows, gapRec 2 |
+| oldgrowth | audit-1 | 78 / 8 / 124 | 61 / 6 / 190 | 5 storms, 3 branch-damage, 2 migration pulses |
+| oldgrowth | tranche9-b | 85 / 8 / 118 | 71 / 7 / 190 | 2 fires (4 kills, 7 resprouts), gapRec 4 |
+| floodplain | audit-1 | 88 / 14 / 229 | 86 / 16 / 403 | 2 storm-driven scours, 12 drownings |
+| floodplain | tranche9-b | 89 / 14 / 231 | 86 / 15 / 370 | 3 scours, 1 disease outbreak, 2 migration pulses, 6 drownings |
+| terrace | audit-1 | 46 / 4 / 38 | 52 / 3 / 70 | 1 fire (23 kills, 18 resprouts), gapRec 22 |
+| terrace | tranche9-b | 41 / 3 / 27 | 33 / 3 / 43 | 1 windthrow, gapRec 4, health 0.54 |
+| barren | audit-1 | 45 / 3 / 11 | 49 / 0 / 10 | 1 windthrow, gapRec 2 |
+| barren | tranche9-b | 39 / 2 / 8 | 34 / 0 / 5 | 9 drought fronts |
+| empty | audit-1 | 51 / 0 / 9 | 57 / 0 / 10 | substrate + ground flora only |
+| empty | tranche9-b | 57 / 1 / 16 | 67 / 4 / 37 | first trees recruit |
+
+Fire ignition is strongly nonlinear in dryness and disturbance
+frequency with a 240s post-fire fuel-recovery cooldown: an early
+calibration had 3 fires / 71 kills in oldgrowth by 1800s at
+defaults; final code has 0-2 fires per forest run, mostly
+resprouting. Flood scour is storm-driven only (rainMul >= 1.45 on
+top of flooding): an early calibration let the ordinary flood
+cycle uproot the starter forest, which the floodplain invariant
+tests caught. Floodplain drownings rise from 1-3 (9A) to 6-12 by
+1800s when storm rain lands on the flooded phase — noted, not
+mass mortality, but the floodplain is now genuinely dangerous.
+
+**Wind sweep** (600 sim-seconds, seed `audit-1`; audit baseline was
+biomass 67.7/66.7/67.2, decorative):
+
+| preset | wind | biomass | trees | windthrows | bank centroid x | composition |
+|---|---|---|---|---|---|---|
+| basin | -100 | 37.9 | 0 | 30 | 141 | aquatics/ground flora, no trees |
+| basin | 0 | 104.9 | 10 | 0 | 165 | full forest |
+| basin | +100 | 54.4 | 2 | 27 | 177 | birch/pine remnants |
+| oldgrowth | -100 | 27.6 | 0 | 29 | 134 | ground flora |
+| oldgrowth | 0 | 131.7 | 8 | 0 | 157 | full forest |
+| oldgrowth | +100 | 53.6 | 3 | 27 | 169 | oak/pine/willow remnants |
+
+Biomass, composition and dispersal (bank centroid shifts ~35
+columns across the sweep) all separate measurably. Extreme mean
+wind is a hurricane climate and removes the canopy; that is the
+slider working, not a bug.
+
+**Quick treatments** (basin, `audit-1`, 600 sim-seconds; control
+biomass 78.0, calm-control 92.0): storm regime 45.7 (28 windthrow
+deaths, 16 gap recruitments — recovery measured), fire regime 32.1
+(17 fire, 13 heat, 25 drought deaths), drought regime 27.9 (32
+drought, 19 heat, 11 fire deaths), frost regime 86.7 (11 frost
+deaths, health 0.50). All bite; closure <= 6.3e-6 throughout.
+
+**Mycelium economy**: deterministic (the flipped 141.230 vs
+141.580 at 300s reproduced exactly) but horizon-sensitive — the
+fungi-on photosynthesis advantage (+4-8% by 300s) is spent on trade
+carbon and seed production before compounding into biomass
+(on/off ratio 1.002 @150s, 0.998 @300s, 1.121 @600s, 1.131 @900s
+pre-9B). With the conductance-leak fix and 9B weather the 600s
+ratio is 1.210 (214.8 vs 177.5, basin + oldgrowth); the test now
+measures at 600s with threshold 1.08.
+
+**Performance**: benchmark basin 1.85 ms/step cold (9A: 1.75),
+step-EMA 1.23 ms; other presets 0.15-0.94 ms/step. Climate ticks
+disturbances at 1 sim-second; front smoothing is O(1) per step.
+Golden fingerprints updated deliberately for 9B
+(`3636ed5c` / `9166b441`).
+
+### Limitations
+
+- Fronts are world-uniform (one air mass over the cross-section);
+  there is no spatial rain band or firebreak geometry beyond fuel
+  moisture and surface water.
+- Disease is an implicit prevalence drain on the host species, not
+  per-plant infection states; migration pulses deposit seed, not
+  established adults.
+- Fire spread is a 1-D front along the surface; crown-fire geometry
+  and fauna fire mortality are not modelled (fauna flee implicitly
+  via pollinator grounding only).
+- Visual weather (storm darkening, sway, smoke/char/ash) is verified
+  headlessly only (build + typecheck); live look needs Gem's eyes.
+
 ## Controls
 
 - **Presets** (top bar): Watershed Basin, Mineral Terraces, Fresh Bedrock,
@@ -608,8 +939,9 @@ orientation layouts) needs a live check.
   fauna (18 species), carve.
 - **View layers** (bottom left): Natural, Moisture, Nutrients, Mycelium,
   Light, Strata, pH.
-- **30 parameters** in the controls drawer: atmosphere & weather, geology &
-  hydrology, chemistry & substrate, mycology & fauna, botany & growth.
+- **33 parameters** in the controls drawer: atmosphere & weather, geology &
+  hydrology, chemistry & substrate, mycology & fauna, botany & growth,
+  weather & disturbances.
 - "Start with empty world" is remembered between visits.
 
 ## Experiment mode
@@ -622,9 +954,10 @@ parameters match. Any divergence is caused by the treatment. Forking
 applies a default rainfall treatment to B so divergence is visible
 immediately; reset it for an identical-parameters control run.
 
-- **Treatment**: pick any of the 30 parameters and set its value for B
+- **Treatment**: pick any of the 33 parameters and set its value for B
   only (quick treatments included: no rain, deluge, dark, heatwave, severe
-  erosion, no decomposition). Several parameters can differ at once;
+  erosion, no decomposition, plus disturbance regimes — storm, fire,
+  drought, frost, calm). Several parameters can differ at once;
   differing ones are marked in the picker. The main drawer sliders edit A;
   pause, speed and step-once apply to both worlds, which always advance in
   lockstep with the same fixed timesteps.

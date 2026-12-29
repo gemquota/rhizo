@@ -119,7 +119,7 @@ export function drawMushroom(ctx: CanvasRenderingContext2D, engine: TerrariumEng
 
 export function drawPlant(ctx: CanvasRenderingContext2D, engine: TerrariumEngine, p: Plant, sx: number, sy: number): void {
   const wind = engine.getWindAt(p.baseY - 24);
-  const swayBase = Math.sin(engine.simTime * 1.35 + p.swayOffset) * (0.01 + Math.abs(wind) * 0.0022) + wind * 0.0018;
+  const swayBase = Math.sin(engine.simTime * (1.35 + Math.abs(wind) * 0.02) + p.swayOffset) * (0.01 + Math.abs(wind) * 0.0042) + wind * 0.0034;
   const { fallFactor } = engine.getSeason();
   const leafHueShift = p.species === 'birch' || p.species === 'aspen' ? -fallFactor * 52 : p.species === 'oak' ? -fallFactor * 60 : 0;
 
@@ -448,7 +448,9 @@ export function drawReed(ctx: CanvasRenderingContext2D, engine: TerrariumEngine,
     const tipX = midX + Math.cos(n.angle + curve * 1.2) * h * 0.52;
     const tipY = midY + Math.sin(n.angle + curve * 1.2) * h * 0.52;
     ctx.beginPath();
-    ctx.moveTo(bx, by + 2);
+    // Continuous stem from the anchored crown through water/air.
+    ctx.moveTo(p.baseX * sx, p.baseY * sy);
+    ctx.lineTo(bx, by + 2);
     ctx.quadraticCurveTo(midX, midY, tipX, tipY);
     ctx.strokeStyle = `hsla(${p.foliageHue}, 36%, 38%, 0.88)`;
     ctx.lineWidth = Math.max(1.2, sx * 0.42);

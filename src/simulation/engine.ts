@@ -66,6 +66,7 @@ import {
   Robin,
   Season,
   SimMetrics,
+  SeedBankStats,
   SimParams,
   Slug,
   Snail,
@@ -82,11 +83,24 @@ import { depositParticle as depositParticleImpl, exportParticle as exportParticl
 import { updateBiogeochemistry as updateBiogeochemistryImpl, updateHydrology as updateHydrologyImpl } from './soil';
 import { addHyphaNode as addHyphaNodeImpl, createGenet as createGenetImpl, growHyphaeBatch as growHyphaeBatchImpl, pruneHyphae as pruneHyphaeImpl, spawnMushroom as spawnMushroomImpl, spawnFungalSpore as spawnFungalSporeImpl, spawnMyceliumColony as spawnMyceliumColonyImpl, updateFungalEconomy as updateFungalEconomyImpl, updateMycelium as updateMyceliumImpl, updateMyceliumField as updateMyceliumFieldImpl, updatePulses as updatePulsesImpl } from './mycelium';
 import { spawnArthropod as spawnArthropodImpl, spawnFaunaBrush as spawnFaunaBrushImpl, spawnFlatworm as spawnFlatwormImpl, spawnFrog as spawnFrogImpl, spawnMammal as spawnMammalImpl, spawnPollinator as spawnPollinatorImpl, spawnPondCritter as spawnPondCritterImpl, spawnRobin as spawnRobinImpl, spawnSlug as spawnSlugImpl, spawnSnail as spawnSnailImpl, spawnSpringtail as spawnSpringtailImpl, spawnWorm as spawnWormImpl, spawnWormSpecies as spawnWormSpeciesImpl, updateFauna as updateFaunaImpl } from './faunaSpawns';
-import { advancePlant as advancePlantImpl, killPlant as killPlantImpl, pushTreeNode as pushTreeNodeImpl, spawnPlant as spawnPlantImpl, spawnRootSegment as spawnRootSegmentImpl, spawnShootSegment as spawnShootSegmentImpl, tryGerminate as tryGerminateImpl, tryNaturalColonization as tryNaturalColonizationImpl, updatePlants as updatePlantsImpl } from './plants';
+import { advancePlant as advancePlantImpl, killPlant as killPlantImpl, pushTreeNode as pushTreeNodeImpl, spawnPlant as spawnPlantImpl, spawnRootSegment as spawnRootSegmentImpl, spawnShootSegment as spawnShootSegmentImpl, updatePlants as updatePlantsImpl } from './plants';
+import { SEED_BANK_COHORTS, emptySeedStats, seedBankMass, updateSeedBank as updateSeedBankImpl } from './seedbank';
+import { TRAIT_KEYS, type PlantTraits } from './traits';
 import { applyBrush as applyBrushImpl, probeAt as probeAtImpl } from './interactions';
 import { updateLightField as updateLightFieldImpl } from './light';
 import { NITROGEN_SHARE, PHOSPHORUS_SHARE } from './chemistry';
 import { computeMetrics as computeMetricsImpl, restoreSnapshot as restoreSnapshotImpl, serializeSnapshot as serializeSnapshotImpl } from './snapshotIo';
+import {
+  freshClimate,
+  updateClimate as updateClimateImpl,
+  effectiveRainfall as effectiveRainfallImpl,
+  effectiveCloud as effectiveCloudImpl,
+  effectiveTemperatureC as effectiveTemperatureCImpl,
+  effectiveWind as effectiveWindImpl,
+  effectiveEvapMul as effectiveEvapMulImpl,
+  pollinatorFlightFactor as pollinatorFlightFactorImpl,
+  type ClimateState,
+} from './climate';
 
 export {
   FLOOD_CYCLE,
@@ -180,6 +194,27 @@ export class TerrariumEngine {
   robins: Robin[] = [];
   pondCritters: PondCritter[] = [];
   pollinators: Pollinator[] = [];
+  /** Soil seed bank (tranche 9A): per grid column x species cohorts.
+   * Index = col * 16 + speciesIndex; traits are the cohort's
+   * count-weighted mean genome (10 values per cohort). See seedbank.ts. */
+  seedBankCount = new Float32Array(SEED_BANK_COHORTS);
+  seedBankAge = new Float32Array(SEED_BANK_COHORTS);
+  seedBankDormancy = new Float32Array(SEED_BANK_COHORTS);
+  seedBankTraits = new Float32Array(SEED_BANK_COHORTS * TRAIT_KEYS.length);
+  seedBankParent = new Int32Array(SEED_BANK_COHORTS);
+  /** Disturbance-gap field per grid column (0..1, decays over ~180s):
+   * set where a tree/understory plant dies, boosts gap germination. */
+  gapField = new Float32Array(GRID_W);
+  seedStats: SeedBankStats = emptySeedStats();
+  /** Fauna drowning diagnostics (tranche 9A). */
+  drowningStats: { total: number; byKind: Record<string, number> } = { total: 0, byKind: {} };
+  /** Weather fronts + disturbance state (tranche 9B); see climate.ts. */
+  climate: ClimateState = freshClimate();
+  /** Per-column char cover after fire (0..1, decays; render + state). */
+  charField = new Float32Array(GRID_W);
+  /** Per-column disturbance-gap field (windthrow/fire/flood), decays;
+   * seed-bank recruitment inside it counts as recovery. */
+  disturbanceGapField = new Float32Array(GRID_W);
 
   params: SimParams = { ...DEFAULT_PARAMS };
   activeFaunaBrush: FaunaBrushId = 'nightcrawler';
@@ -361,6 +396,17 @@ export class TerrariumEngine {
     copy.robins = deep(this.robins);
     copy.pondCritters = deep(this.pondCritters);
     copy.pollinators = deep(this.pollinators);
+    copy.seedBankCount = this.seedBankCount.slice();
+    copy.seedBankAge = this.seedBankAge.slice();
+    copy.seedBankDormancy = this.seedBankDormancy.slice();
+    copy.seedBankTraits = this.seedBankTraits.slice();
+    copy.seedBankParent = this.seedBankParent.slice();
+    copy.gapField = this.gapField.slice();
+    copy.seedStats = deep(this.seedStats);
+    copy.drowningStats = deep(this.drowningStats);
+    copy.climate = deep(this.climate);
+    copy.charField = this.charField.slice();
+    copy.disturbanceGapField = this.disturbanceGapField.slice();
 
     copy.hyphaMap = new Map();
     copy.hyphaChildren = new Map();
@@ -574,6 +620,10 @@ export class TerrariumEngine {
       phosphorus += genet.phosphorusPool;
       water += genet.waterPool;
     }
+    const bank = seedBankMass(this);
+    carbon += bank.carbon;
+    nitrogen += bank.nitrogen;
+    phosphorus += bank.phosphorus;
     return { water, carbon, nitrogen, phosphorus, biomass };
   }
 
@@ -680,16 +730,26 @@ export class TerrariumEngine {
    * what actually lands is an accounted external input; clamp overflow is
    * an accounted output.
    */
-  faunaDeposit(ci: number, organicAmount: number, nutrientAmount: number): void {
-    if (this.material[ci] === Material.Air || this.material[ci] === Material.Bedrock) return;
+  faunaDeposit(ci: number, organicAmount: number, nutrientAmount: number, fluxName = 'faunaImport'): void {
+    if (this.material[ci] === Material.Air || this.material[ci] === Material.Bedrock) {
+      // Nothing to hold the deposit (e.g. a carcass on bare bedrock):
+      // record the import and its clamp loss so the ledger stays honest.
+      this.recordFlux('carbon', fluxName, organicAmount, 'in');
+      this.recordFlux('nitrogen', fluxName, nutrientAmount * NITROGEN_SHARE, 'in');
+      this.recordFlux('phosphorus', fluxName, nutrientAmount * PHOSPHORUS_SHARE, 'in');
+      this.recordFluxKey('carbon.clampOverflow', 'carbon', organicAmount, 'out');
+      this.recordFluxKey('nitrogen.clampOverflow', 'nitrogen', nutrientAmount * NITROGEN_SHARE, 'out');
+      this.recordFluxKey('phosphorus.clampOverflow', 'phosphorus', nutrientAmount * PHOSPHORUS_SHARE, 'out');
+      return;
+    }
     const organicOverflow = this.addToBlock(this.organic, ci, organicAmount);
     const nAmount = nutrientAmount * NITROGEN_SHARE;
     const pAmount = nutrientAmount * PHOSPHORUS_SHARE;
     const nOverflow = this.addToBlock(this.nitrogen, ci, nAmount);
     const pOverflow = this.addToBlock(this.phosphorus, ci, pAmount);
-    this.recordFluxKey('carbon.faunaImport', 'carbon', organicAmount, 'in');
-    this.recordFluxKey('nitrogen.faunaImport', 'nitrogen', nAmount, 'in');
-    this.recordFluxKey('phosphorus.faunaImport', 'phosphorus', pAmount, 'in');
+    this.recordFlux('carbon', fluxName, organicAmount, 'in');
+    this.recordFlux('nitrogen', fluxName, nAmount, 'in');
+    this.recordFlux('phosphorus', fluxName, pAmount, 'in');
     if (organicOverflow > 0) this.recordFluxKey('carbon.clampOverflow', 'carbon', organicOverflow, 'out');
     if (nOverflow > 0) this.recordFluxKey('nitrogen.clampOverflow', 'nitrogen', nOverflow, 'out');
     if (pOverflow > 0) this.recordFluxKey('phosphorus.clampOverflow', 'phosphorus', pOverflow, 'out');
@@ -740,9 +800,20 @@ export class TerrariumEngine {
   }
 
   getWindAt(y: number): number {
-    const gust = Math.sin(this.windPhase + y * 0.025) * 0.35 + Math.cos(this.windPhase * 0.43) * 0.2;
-    return (this.params.wind / 100) * 18 + gust * (1 + Math.abs(this.params.wind) * 0.02);
+    const wind = this.effectiveWind();
+    const stormGust = this.climate.front === 'storm' ? 1.9 : this.climate.front === 'windy' ? 1.45 : 1;
+    const gust = (Math.sin(this.windPhase + y * 0.025) * 0.35 + Math.cos(this.windPhase * 0.43) * 0.2) * stormGust;
+    return (wind / 100) * 18 + gust * (1 + Math.abs(wind) * 0.02);
   }
+
+  /** Effective weather (tranche 9B): sliders are means, fronts move
+   * conditions coherently around them. See climate.ts. */
+  effectiveRainfall(): number { return effectiveRainfallImpl(this); }
+  effectiveCloud(): number { return effectiveCloudImpl(this); }
+  effectiveTemperatureC(): number { return effectiveTemperatureCImpl(this); }
+  effectiveWind(): number { return effectiveWindImpl(this); }
+  effectiveEvapMul(): number { return effectiveEvapMulImpl(this); }
+  pollinatorFlightFactor(): number { return pollinatorFlightFactorImpl(this); }
 
   /**
    * Advance the simulation by a real elapsed time using a fixed-timestep
@@ -793,7 +864,8 @@ export class TerrariumEngine {
     const started = typeof performance !== 'undefined' ? performance.now() : 0;
     this.simTime += sdt;
     this.strataClock += sdt * 0.008;
-    this.windPhase += sdt * 0.85;
+    this.windPhase += sdt * (0.85 + Math.abs(this.effectiveWind()) * 0.006);
+    this.updateClimate(sdt);
 
     this.updateRainAndSedimentFlux(sdt);
     this.updateSplashes(sdt);
@@ -831,8 +903,8 @@ export class TerrariumEngine {
     }
 
     this.seedRainTimer += sdt;
-    if (this.seedRainTimer >= 3.2) {
-      this.tryNaturalColonization();
+    if (this.seedRainTimer >= 2.0) {
+      this.updateSeedBank(this.seedRainTimer);
       this.seedRainTimer = 0;
     }
 
@@ -888,6 +960,16 @@ export class TerrariumEngine {
 
   private updateHydrology(dt: number): void {
     updateHydrologyImpl(this, dt);
+  }
+
+  /** Weather fronts + disturbances tick (tranche 9B). */
+  updateClimate(dt: number): void {
+    updateClimateImpl(this, dt);
+  }
+
+  /** Seed bank tick (production/immigration/decay/germination), every 2 sim-seconds. */
+  updateSeedBank(dt: number): void {
+    updateSeedBankImpl(this, dt);
   }
 
   private updateBiogeochemistry(dt: number): void {
@@ -1014,16 +1096,15 @@ export class TerrariumEngine {
     updateFaunaImpl(this, dt);
   }
 
-  spawnPlant(x: number, species: PlantSpecies, initialGrowth = 0, customScale?: number, source: 'external' | 'clone' = 'external'): Plant | null {
-    return spawnPlantImpl(this, x, species, initialGrowth, customScale, source);
-  }
-
-  private tryNaturalColonization(): void {
-    tryNaturalColonizationImpl(this);
-  }
-
-  private tryGerminate(x: number, species: PlantSpecies): void {
-    tryGerminateImpl(this, x, species);
+  spawnPlant(
+    x: number,
+    species: PlantSpecies,
+    initialGrowth = 0,
+    customScale?: number,
+    source: 'external' | 'clone' | 'seed' = 'external',
+    traits?: PlantTraits,
+  ): Plant | null {
+    return spawnPlantImpl(this, x, species, initialGrowth, customScale, source, traits);
   }
 
   private updatePlants(dt: number): void {

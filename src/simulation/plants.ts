@@ -9,15 +9,24 @@
  */
 import type { TerrariumEngine } from './engine';
 import { clamp, lerp, MAX_PLANTS, MAX_SPLASH, MUSHROOM_CARBON, TREE_SPECIES, TREE_SPECIES_SET, CLONAL_SPECIES_SET, SPECIES_TRAITS, computeGrowthStage, ROOT_TIP_SPEED } from './constants';
-import { NITROGEN_SHARE, PHOSPHORUS_SHARE, SPECIES_NITROGEN_SHARE, phResponse, phStress, nitrogenAvailability, phosphorusAvailability, limitingNutrient } from './chemistry';
-import { COLUMN_WIDTH, Material, PlantSpecies, Season, PlantNode, RootNode, Plant, DeathCause } from './types';
+import { NITROGEN_SHARE, PHOSPHORUS_SHARE, SPECIES_NITROGEN_SHARE, phResponseFor, phStressFor, nitrogenAvailability, phosphorusAvailability, limitingNutrient } from './chemistry';
+import { inheritTraits, randomTraits, type PlantTraits } from './traits';
+import { COLUMN_WIDTH, Material, PlantSpecies, PlantNode, RootNode, Plant, DeathCause } from './types';
 import { SCALE, plantScaleFor } from './scale';
 import { lightResponse, lightStress, updateLightField } from './light';
 import { TREE_MORPHOLOGY, leafMaxFor, stageSizeFactor } from './morphology';
 
 // ---------------- 14-SPECIES PROCEDURAL FLORA ----------------
 
-export function spawnPlant(engine: TerrariumEngine, x: number, species: PlantSpecies, initialGrowth = 0, customScale?: number, source: 'external' | 'clone' = 'external'): Plant | null {
+export function spawnPlant(
+  engine: TerrariumEngine,
+  x: number,
+  species: PlantSpecies,
+  initialGrowth = 0,
+  customScale?: number,
+  source: 'external' | 'clone' | 'seed' = 'external',
+  inheritedTraits?: PlantTraits,
+): Plant | null {
   if (engine.plants.length >= MAX_PLANTS) return null;
   const gx = clamp(Math.floor(x), 4, engine.worldWidth - 5);
   const sy = engine.surfaceAt(gx);
@@ -94,6 +103,9 @@ export function spawnPlant(engine: TerrariumEngine, x: number, species: PlantSpe
     }
   }
 
+  // Heritable genome (tranche 9A): seed/clone offspring arrive with
+  // theirs; preset/brush plants draw standing variation.
+  const traits = inheritedTraits ?? randomTraits(engine.rng.plants);
   const plant: Plant = {
     id: engine.nextPlantId++,
     species,
@@ -110,7 +122,7 @@ export function spawnPlant(engine: TerrariumEngine, x: number, species: PlantSpe
     biomass: 0,
     nitrogenStore: 0,
     phosphorusStore: 0,
-    lifespan: SPECIES_TRAITS[species].lifespan * (0.85 + engine.rng.plants.next() * 0.3),
+    lifespan: SPECIES_TRAITS[species].lifespan * traits.lifespanFactor,
     stress: 0,
     stressWater: 0,
     stressWaterlogging: 0,
@@ -138,6 +150,8 @@ export function spawnPlant(engine: TerrariumEngine, x: number, species: PlantSpe
     swayOffset: engine.rng.plants.next() * Math.PI * 2,
     litterTimer: 7 + engine.rng.plants.next() * 10,
     cloneTimer: 16 + engine.rng.plants.next() * 18,
+    traits,
+    seedAccumulator: 0,
     colonyId: CLONAL_SPECIES_SET.has(species) ? engine.nextColonyId++ : undefined,
     climbTreeId,
     nodes: [],
@@ -179,7 +193,7 @@ export function spawnPlant(engine: TerrariumEngine, x: number, species: PlantSpe
     kind: species === 'fern' ? 'frond' : species === 'moss' ? 'mossStalk' : species === 'grass' ? 'grassBlade' : species === 'vine' ? 'vineSeg' : species === 'anubias' ? 'anubiasLeaf' : 'stem',
     hasLeaf: true, // leaves from emergence, never a leafless stem
     leafSide: 1,
-    leafSize: species === 'anubias' ? 5.2 * scale : isTree ? 0.75 * scale : 2.2 * scale,
+    leafSize: (species === 'anubias' ? 5.2 * scale : isTree ? 0.75 * scale : 2.2 * scale) * traits.leafSize,
     leafGrowth: 0.55,
     leafAngle: baseAngle - 0.5,
     leafPhase: engine.rng.plants.next() * Math.PI * 2,
@@ -214,7 +228,7 @@ export function spawnPlant(engine: TerrariumEngine, x: number, species: PlantSpe
         kind: 'twig',
         hasLeaf: true,
         leafSide: side,
-        leafSize: 0.75 * scale,
+        leafSize: 0.75 * scale * traits.leafSize,
         leafGrowth: 0.6,
         leafAngle: ang + side * 0.45,
         leafPhase: engine.rng.plants.next() * Math.PI * 2,
@@ -335,77 +349,9 @@ export function spawnPlant(engine: TerrariumEngine, x: number, species: PlantSpe
   return plant;
 }
 
-export function tryNaturalColonization(engine: TerrariumEngine): void {
-  if (engine.plants.length >= MAX_PLANTS - 14) return;
-  if (engine.rng.plants.next() > 0.2 + (engine.params.seedDispersal / 100) * 0.8) return;
-  const x = 10 + Math.floor(engine.rng.plants.next() * (engine.worldWidth - 20));
-  const sy = engine.surfaceAt(x);
-  if (sy >= engine.worldHeight - 6) return;
-  const sw = engine.surfaceWaterAt(x);
-
-  if (sw > 3.5) {
-    tryGerminate(engine, x, engine.rng.plants.next() < 0.55 ? 'anubias' : 'lily');
-    return;
-  }
-  if (sw > 0.5) {
-    tryGerminate(engine, x, 'reed');
-    return;
-  }
-  const idx = engine.cellIndexAt(x, sy);
-  // Germination is moisture-gated: dry surface soil rarely establishes,
-  // wet soil usually does. This is one path by which rainfall regime
-  // changes community composition, not just adult stress.
-  const org = engine.organic[idx];
-  const pioneer = org < 0.16;
-  if (engine.moisture[idx] < (pioneer ? 0.24 : 0.3)) return;
-  if (
-    engine.rng.plants.next() >
-    clamp((engine.moisture[idx] - 0.24) / 0.32, pioneer ? 0.55 : 0.3, 1)
-  ) {
-    return;
-  }
-  // Ground-light gate: the canopy decides who can establish beneath it.
-  // Light-demanders (grass/wildflower/tree seedlings) rarely germinate
-  // in deep shade; shade-tolerant fern/moss establish preferentially
-  // there. Ground light is the light field's per-column fraction.
-  const groundLight = engine.groundLightAt(x);
-  const deepShade = groundLight < 0.32;
-  const species: PlantSpecies =
-    deepShade && org >= 0.16
-      ? engine.rng.plants.next() < 0.62
-        ? 'fern'
-        : 'moss'
-      : org < 0.16
-      ? 'moss'
-      : org < 0.34
-        ? engine.rng.plants.next() < 0.55
-          ? 'grass'
-          : 'wildflower'
-        : engine.rng.plants.next() < 0.18
-          ? TREE_SPECIES[Math.floor(engine.rng.plants.next() * TREE_SPECIES.length)]
-          : engine.rng.plants.next() < 0.35
-            ? 'fern'
-            : engine.rng.plants.next() < 0.52
-              ? 'shrub'
-              : engine.rng.plants.next() < 0.72
-                ? 'grass'
-                : 'wildflower';
-  tryGerminate(engine, x, species);
-}
-
-export function tryGerminate(engine: TerrariumEngine, x: number, species: PlantSpecies): void {
-  if (engine.plants.length >= MAX_PLANTS) return;
-  // pH gate: seeds of a species far from its pH optimum rarely
-  // establish — one path by which targetPh sorts composition.
-  const cellPh = engine.phField[engine.cellIndexAt(x, engine.surfaceAt(x) + 2)];
-  if (engine.rng.plants.next() > 0.25 + 0.75 * phResponse(species, cellPh)) return;
-  const minSpace = TREE_SPECIES_SET.has(species) ? 30 : species === 'shrub' || species === 'bush' ? 14 : 7;
-  for (const p of engine.plants) {
-    if (p.species === species && Math.abs(p.baseX - x) < minSpace) return;
-    if (TREE_SPECIES_SET.has(species) && TREE_SPECIES_SET.has(p.species) && Math.abs(p.baseX - x) < 27) return;
-  }
-  spawnPlant(engine, x, species, 0.04);
-}
+// Natural colonisation is seed-bank driven since tranche 9A
+// (seedbank.ts updateSeedBank); the pre-9A soil-condition species
+// picker (tryNaturalColonization / tryGerminate) is removed.
 
 export function updatePlants(engine: TerrariumEngine, dt: number): void {
   // Real canopy light field: leaf area attenuates incoming sunlight
@@ -450,7 +396,8 @@ export function killPlant(engine: TerrariumEngine, p: Plant): void {
   const phExposure = exposure.ph ?? 0;
   const burialExposure = exposure.burial ?? 0;
   const cause: DeathCause =
-    p.age > p.lifespan * 0.92 &&
+    p.forcedDeathCause ??
+    (p.age > p.lifespan * 0.92 &&
     exposure.senescence >=
       Math.max(exposure.drought, exposure.waterlogging, exposure.starvation, shadeExposure, phExposure) * 0.6
       ? 'senescence'
@@ -464,8 +411,27 @@ export function killPlant(engine: TerrariumEngine, p: Plant): void {
             ? 'ph'
             : shadeExposure > exposure.starvation
               ? 'shade'
-              : 'starvation';
+              : 'starvation');
   engine.ledger.plantDeathsByCause[cause]++;
+  if (TREE_SPECIES_SET.has(p.species)) engine.seedStats.treeDeaths++;
+  // Local extinction: the last standing plant of a species dies (it may
+  // still persist in the seed bank and recruit back).
+  if (!engine.plants.some((other) => other.id !== p.id && other.species === p.species)) {
+    engine.seedStats.extinctions++;
+    engine.seedStats.extinctionsBySpecies[p.species]++;
+    engine.seedStats.recentEvents.push({ t: engine.simTime, type: 'extinction', species: p.species, x: p.baseX });
+    if (engine.seedStats.recentEvents.length > 24) engine.seedStats.recentEvents.shift();
+  }
+  // A dying tree/understory plant opens a disturbance gap that boosts
+  // light-demander germination from the bank (gap dynamics).
+  if (TREE_SPECIES_SET.has(p.species) || p.species === 'shrub' || p.species === 'bush' || p.species === 'vine') {
+    const centre = engine.colAt(p.baseX);
+    const radius = TREE_SPECIES_SET.has(p.species) ? 36 : 18;
+    for (let col = Math.max(0, centre - radius); col <= Math.min(engine.width - 1, centre + radius); col++) {
+      const falloff = 1 - Math.abs(col - centre) / (radius + 1);
+      engine.gapField[col] = Math.max(engine.gapField[col], falloff);
+    }
+  }
 
   const distribute = (
     field: Float32Array,
@@ -655,6 +621,12 @@ export function advancePlant(engine: TerrariumEngine, p: Plant, dt: number, fast
     crown.y = p.baseY + 0.12;
   }
   const traits = SPECIES_TRAITS[p.species];
+  // Individual heritable offsets (tranche 9A) on the species traits.
+  const genome = p.traits;
+  const effShadeTolerance = clamp(traits.shadeTolerance + genome.shadeToleranceOffset, 0, 1);
+  const effWetTolerance = clamp(traits.wetTolerance + genome.wetToleranceOffset, 0.05, 1);
+  const effWaterNeed = clamp(traits.waterNeed - genome.droughtToleranceOffset, 0.05, 1);
+  const effPhOptimum = traits.phOptimum + genome.phOptimumOffset;
   const isTree = TREE_SPECIES_SET.has(p.species);
   const isAquatic = p.species === 'anubias' || p.species === 'lily';
   const sun = 0.25 + (engine.params.sunlight / 100) * 0.95;
@@ -684,7 +656,12 @@ export function advancePlant(engine: TerrariumEngine, p: Plant, dt: number, fast
   const mycoSupport = mycoAct * (0.25 + 0.75 * clamp(p.fungalSupport || 0, 0, 1));
   const mycoWilting = 0.12 - 0.03 * mycoSupport;
   const mycoWaterCoeff = 0.0024 + 0.0011 * mycoSupport;
-  const mycoNutrientCoeff = 0.00062 + 0.0012 * mycoSupport; // tranche 7: root conductance scarce enough for N/P limitation to bind
+  // Earned conductance (9B fix): with fungi off/starved a flagged root
+  // conducts exactly like an unflagged root (0.00045); the mycorrhizal
+  // advantage is entirely support-scaled. The old 0.00062 base leaked
+  // a free +38% nutrient conductance into the fungi-off arm, erasing
+  // the measured economy effect.
+  const mycoNutrientCoeff = 0.00045 + 0.00145 * mycoSupport;
   if (p.roots.length > engine.rootCellScratch.length) {
     engine.rootCellScratch = new Int32Array(p.roots.length * 2);
   }
@@ -744,7 +721,7 @@ export function advancePlant(engine: TerrariumEngine, p: Plant, dt: number, fast
   rootPhosphorus /= rootCount;
   const rootPh = rootPhSum / rootCount;
   p.rootPh = rootPh;
-  const speciesPhResponse = phResponse(p.species, rootPh);
+  const speciesPhResponse = phResponseFor(effPhOptimum, traits.phTolerance, rootPh);
   if (isAquatic || p.species === 'reed') {
     rootMoisture = Math.max(rootMoisture, clamp(engine.surfaceWater[gx] / 3, 0, 1));
   }
@@ -757,7 +734,7 @@ export function advancePlant(engine: TerrariumEngine, p: Plant, dt: number, fast
       if (n.hasLeaf) leafArea += n.leafGrowth * n.leafSize;
     }
     leafArea = leafArea / 50 + p.maturity * 0.35;
-    const tempFactor = 0.55 + (engine.params.temperature / 100) * 0.9;
+    const tempFactor = clamp(0.42 + engine.effectiveTemperatureC() * 0.03, 0.25, 1.65);
     // Transpiration demand scales with canopy (leaf area) and species
     // water need, driven by sun/temperature/season. Calibrated so a
     // mature forest transpires on the order of the default rainfall
@@ -767,11 +744,12 @@ export function advancePlant(engine: TerrariumEngine, p: Plant, dt: number, fast
       (isTree ? 0.058 : p.species === 'shrub' || p.species === 'bush' || p.species === 'vine' ? 0.031 : 0.016) *
       (0.3 + p.maturity * 0.9) *
       (0.55 + Math.min(leafArea, 1.2) * 0.45) *
-      traits.waterNeed * 1.6 *
+      effWaterNeed * 1.6 *
       sun * (0.45 + 0.55 * clamp(light, 0, 1)) * tempFactor * (0.45 + seasonWarmth * 0.65) *
       (0.45 + p.health * 0.55) *
+      (1 + Math.abs(engine.effectiveWind()) / 100 * 0.42) *
       (isAquatic ? 0.35 : 1);
-    const waterTarget = 0.55 + traits.waterNeed * 0.55;
+    const waterTarget = 0.55 + effWaterNeed * 0.55;
     const waterDemand = transpRate * dt + Math.max(0, waterTarget - p.waterBuffer) * 0.1 * dt;
     // Nutrient demand scales with size/canopy: a mature tree needs a
     // larger buffer and incorporates faster than a seedling, so soil
@@ -890,18 +868,18 @@ export function advancePlant(engine: TerrariumEngine, p: Plant, dt: number, fast
     // exceeded the stress threshold, so a full buffer meant zero
     // drought stress no matter how dry the soil became.
     const bufferRatio = clamp(p.waterBuffer / Math.max(0.2, waterTarget), 0, 1.2);
-    const rootRatio = rootMoisture / Math.max(0.12, traits.waterNeed);
+    const rootRatio = rootMoisture / Math.max(0.12, effWaterNeed);
     const waterAvail = clamp(0.72 * Math.sqrt(Math.max(0, rootRatio)) + 0.28 * bufferRatio, 0, 1.2);
     const droughtStress = clamp((0.95 - waterAvail) / 0.55, 0, 1);
     // Waterlogging: sustained saturation above the species' tolerance,
     // amplified by low root-zone oxygen (anoxia), plus base submergence
     // for species not adapted to standing water.
-    const saturationStress = clamp((rootMoisture - traits.wetTolerance) / 0.22, 0, 1);
+    const saturationStress = clamp((rootMoisture - effWetTolerance) / 0.22, 0, 1);
     const anoxia = clamp((0.4 - rootOxygen) / 0.4, 0, 1);
     const submergence =
       isAquatic || p.species === 'reed'
         ? 0
-        : clamp((engine.surfaceWater[gx] - 1.0) / 2.6, 0, 1) * (1.05 - traits.wetTolerance);
+        : clamp((engine.surfaceWater[gx] - 1.0) / 2.6, 0, 1) * (1.05 - effWetTolerance);
     const waterloggingStress = clamp(
       Math.max(saturationStress * (0.45 + 0.55 * anoxia), submergence),
       0,
@@ -914,7 +892,7 @@ export function advancePlant(engine: TerrariumEngine, p: Plant, dt: number, fast
     // species response: shade-tolerant species saturate in dim light,
     // light-demanders keep responding to full sun but starve in shade.
     const lightAvailable = clamp(light, 0, 1.15);
-    const photoResponse = lightResponse(lightAvailable, traits.shadeTolerance);
+    const photoResponse = lightResponse(lightAvailable, effShadeTolerance);
     const waterFactor = (0.25 + 0.75 * clamp(bufferRatio, 0, 1)) * (1 - 0.8 * waterStress);
     // Liebig: growth limited by the scarcer nutrient relative to target.
     const nitrogenFill = p.nitrogenBuffer / Math.max(0.05, nitrogenTarget);
@@ -926,8 +904,9 @@ export function advancePlant(engine: TerrariumEngine, p: Plant, dt: number, fast
     const grossRate =
       leafArea * 0.010 * (0.06 + photoResponse) * (0.25 + waterFactor * 0.75) *
       (0.5 + nutrientFactor * 0.5) * (0.68 + 0.32 * speciesPhResponse) * growthSlider * (0.5 + seasonWarmth * 0.6) *
-      clamp(1 - p.biomass / Math.max(0.1, biomassCap), 0.04, 1) * (0.35 + p.health * 0.65);
-    const respirationRate = p.biomass * 0.00022 * tempFactor;
+      clamp(1 - p.biomass / Math.max(0.1, biomassCap), 0.04, 1) * (0.35 + p.health * 0.65) *
+      (0.82 + 0.18 * genome.growthRate);
+    const respirationRate = p.biomass * 0.00022 * tempFactor * (0.85 + 0.15 * genome.growthRate);
     const gross = grossRate * dt;
     const respiredWanted = respirationRate * dt;
     const newBiomass = Math.max(0, p.biomass + gross - respiredWanted);
@@ -950,8 +929,8 @@ export function advancePlant(engine: TerrariumEngine, p: Plant, dt: number, fast
     p.stressWater = droughtStress;
     p.stressWaterlogging = waterloggingStress;
     p.stressNutrient = clamp((0.42 - nutrientAvail) / 0.42, 0, 1);
-    p.stressPh = phStress(p.species, rootPh);
-    p.stressLight = lightStress(lightAvailable, traits.lightNeed, traits.shadeTolerance);
+    p.stressPh = phStressFor(effPhOptimum, traits.phTolerance, rootPh);
+    p.stressLight = lightStress(lightAvailable, traits.lightNeed, effShadeTolerance);
     const ageFrac = p.age / Math.max(1, p.lifespan);
     p.stressAge = clamp((ageFrac - 0.72) / 0.38, 0, 1);
     p.stress = clamp(
@@ -972,6 +951,14 @@ export function advancePlant(engine: TerrariumEngine, p: Plant, dt: number, fast
     } else if (p.stress < 0.2) {
       p.health += (1 - p.health) * 0.012 * dt * 10 * 0.1;
     }
+    // Self-thinning: sustained deep shade kills light-demanding
+    // seedlings/saplings outright (tranche 9A gap dynamics). Before
+    // this, shade stress alone almost never killed (0 shade deaths in
+    // the 600s audit); now a recruit under a closed canopy dies in a
+    // few hundred sim-seconds while a gap recruit survives.
+    if (p.stressLight > 0.55) {
+      p.health -= (p.stressLight - 0.55) * 0.0075 * dt * (p.maturity < 0.3 ? 1.7 : 0.75);
+    }
     p.health = clamp(p.health, 0, 1);
 
     growthFactor = clamp(
@@ -982,7 +969,7 @@ export function advancePlant(engine: TerrariumEngine, p: Plant, dt: number, fast
         (1 - 0.7 * waterStress),
       0.04,
       2.8,
-    ) * engine.plantGrowthScale;
+    ) * engine.plantGrowthScale * genome.growthRate;
   }
 
   for (const n of p.nodes) {
@@ -1030,8 +1017,24 @@ export function advancePlant(engine: TerrariumEngine, p: Plant, dt: number, fast
         parent = p.nodes.find((candidate) => candidate.id === n.parentId) as PlantNode;
       }
       if (parent) {
-        n.x = parent.x + Math.cos(parent.angle) * parent.length;
-        n.y = parent.y + Math.sin(parent.angle) * parent.length;
+        // Basal species (reed/grass/fern/moss/anubias/lily/agave and
+        // shrub/bush stems) sprout from the crown at the substrate,
+        // not from the tip of the initial stem segment: anchoring
+        // depth-1 nodes at baseY keeps reed stems continuous from
+        // roots through water to air at any water level (tranche 9A;
+        // before this they floated one stem-length above the crown).
+        const basal =
+          n.depth <= 1 &&
+          (p.species === 'reed' || p.species === 'grass' || p.species === 'fern' ||
+            p.species === 'moss' || p.species === 'anubias' || p.species === 'lily' ||
+            p.species === 'agave' || p.species === 'shrub' || p.species === 'bush');
+        if (basal) {
+          n.x = p.baseX + (((n.id * 37) % 5) - 2) * 0.55;
+          n.y = p.baseY;
+        } else {
+          n.x = parent.x + Math.cos(parent.angle) * parent.length;
+          n.y = parent.y + Math.sin(parent.angle) * parent.length;
+        }
       }
     }
   }
@@ -1058,6 +1061,17 @@ export function advancePlant(engine: TerrariumEngine, p: Plant, dt: number, fast
   p.maturity = clamp(p.nodes.length / p.maxNodes, 0, 1);
   p.stage = computeGrowthStage(p.species, p.maturity, p.age);
   if (!fastInit && p.age > p.lifespan * 0.82 && p.maturity > 0.45) p.stage = 'Senescent';
+  // Emergents elongate to stay above rising water (crown stays anchored
+  // in the substrate; only stem length responds to water level).
+  if (!fastInit && (p.species === 'reed' || p.species === 'anubias' || p.species === 'lily')) {
+    const depth = engine.surfaceWaterAt(p.baseX);
+    const needed = p.species === 'reed' ? depth + 7 : p.species === 'lily' ? depth + 1.5 : depth * 0.85;
+    for (const n of p.nodes) {
+      if (n.depth >= 1 && n.targetLength < needed) {
+        n.targetLength = Math.min(p.species === 'reed' ? 32 : 24, needed);
+      }
+    }
+  }
 
   // Trees add nodes more slowly than herbs but for far longer, reaching a
   // much larger final canopy.
@@ -1121,10 +1135,10 @@ export function advancePlant(engine: TerrariumEngine, p: Plant, dt: number, fast
     let primaries = 0;
     for (const r of p.roots) if (r.depth <= 1 && (r.order ?? 0) === 0) primaries++;
     if (primaries < targetPrimaries && engine.rng.plants.next() < dt * 0.055 * growthFactor) {
-      const spread = rootMorph ? Math.min(2.9, 0.85 + rootMorph.spreadDepthRatio * 0.72) : arch === 'shallow' ? 2.5 : arch === 'fibrous' ? 2.1 : arch === 'heart' ? 1.9 : 1.55;
+      const spread = (rootMorph ? Math.min(2.9, 0.85 + rootMorph.spreadDepthRatio * 0.72) : arch === 'shallow' ? 2.5 : arch === 'fibrous' ? 2.1 : arch === 'heart' ? 1.9 : 1.55) * clamp(genome.rootSpread, 0.7, 1.4);
       const frac = targetPrimaries <= 1 ? 0.5 : primaries / (targetPrimaries - 1);
       const angle = Math.PI / 2 + (frac - 0.5) * spread + (engine.rng.plants.next() - 0.5) * 0.22;
-      const len = (isTree ? 2.4 : 1.5) * SCALE.root;
+      const len = (isTree ? 2.4 : 1.5) * SCALE.root * (0.8 + 0.25 * genome.rootDepth);
       const nx = clamp(p.baseX + Math.cos(angle) * len, 2, engine.worldWidth - 3);
       const ny = clamp(p.baseY + 0.12 + Math.sin(angle) * len, engine.surfaceAt(nx) + 0.9, engine.worldHeight - 5);
       if (engine.material[engine.cellIndexAt(nx, ny)] !== Material.Bedrock) {
@@ -1149,15 +1163,34 @@ export function advancePlant(engine: TerrariumEngine, p: Plant, dt: number, fast
   }
 
   // Clonal / nodal propagation via horizontal runners, rhizomes, and suckers!
-  if (!fastInit && CLONAL_SPECIES_SET.has(p.species) && p.maturity >= 0.62 && p.health > 0.35 && engine.plants.length < MAX_PLANTS) {
+  // Tranche 9A slot reservation: clonal ground cover stops well below
+  // the plant cap and per-species share caps apply, so the cap no
+  // longer fills with moss/grass filler and tree recruitment slots
+  // stay open. Aspen (a tree) may use slots up to near the cap.
+  const clonalSlotOpen = !fastInit && CLONAL_SPECIES_SET.has(p.species) && (() => {
+    if (engine.plants.length >= MAX_PLANTS - 2) return false;
+    let sameSpecies = 0;
+    for (const o of engine.plants) if (o.species === p.species) sameSpecies++;
+    if (p.species === 'grass' || p.species === 'moss') {
+      return sameSpecies < 16 && (engine.plants.length < MAX_PLANTS - 26 || sameSpecies < 10);
+    }
+    if (p.species === 'aspen') return sameSpecies < 8;
+    if (p.species === 'agave') return sameSpecies < 5 && engine.plants.length < MAX_PLANTS - 12;
+    if (p.species === 'reed') return sameSpecies < 12 && engine.plants.length < MAX_PLANTS - 12;
+    if (p.species === 'anubias' || p.species === 'lily') return sameSpecies < 10 && engine.plants.length < MAX_PLANTS - 12;
+    return sameSpecies < 14 && engine.plants.length < MAX_PLANTS - 12;
+  })();
+  if (!fastInit && CLONAL_SPECIES_SET.has(p.species) && p.maturity >= 0.62 && p.health > 0.35 && clonalSlotOpen) {
     p.cloneTimer -= dt * growthFactor;
     if (p.cloneTimer <= 0) {
-      p.cloneTimer = p.species === 'aspen' ? 24 + engine.rng.plants.next() * 20 : 18 + engine.rng.plants.next() * 18;
+      p.cloneTimer = p.species === 'aspen' ? 24 + engine.rng.plants.next() * 20
+        : p.species === 'grass' || p.species === 'moss' ? 30 + engine.rng.plants.next() * 26
+        : 18 + engine.rng.plants.next() * 18;
       const spread = p.species === 'aspen' ? 14 + engine.rng.plants.next() * 16 : p.species === 'agave' ? 5 + engine.rng.plants.next() * 7 : 6 + engine.rng.plants.next() * 10;
       const dir = engine.rng.plants.next() < 0.5 ? -1 : 1;
       const cx = clamp(Math.floor(p.baseX + dir * spread), 5, engine.worldWidth - 6);
       let crowded = false;
-      const minCloneDist = p.species === 'aspen' ? 13 : 4.2;
+      const minCloneDist = p.species === 'aspen' ? 13 : p.species === 'grass' || p.species === 'moss' ? 6.5 : 4.2;
       for (const o of engine.plants) {
         if (o.species === p.species && Math.abs(o.baseX - cx) < minCloneDist) {
           crowded = true;
@@ -1172,8 +1205,11 @@ export function advancePlant(engine: TerrariumEngine, p: Plant, dt: number, fast
           0.08,
           clamp((p.scale / plantScaleFor(p.species)) * (0.72 + engine.rng.plants.next() * 0.25), 0.65, 1.15),
           'clone',
+          inheritTraits(engine.rng.plants, p.traits, null, 0.25),
         );
         if (pup) {
+          // Clonal tree pups (aspen) are tree recruitment too.
+          if (p.species === 'aspen') engine.seedStats.treeRecruitments++;
           pup.colonyId = p.colonyId;
           pup.motherId = p.id;
           pup.motherX = p.baseX;
@@ -1935,10 +1971,10 @@ export function spawnRootSegment(engine: TerrariumEngine, p: Plant, fastInit = f
     : arch === 'shallow' ? 0.6
     : arch === 'heart' ? 0.52
     : tipOrder === 0 ? 0.4 : 0.55;
-  const lateral = engine.rng.plants.next() < Math.min(0.92, lateralProb * (TREE_MORPHOLOGY[p.species]?.root.branchDensity ?? 1));
+  const lateral = engine.rng.plants.next() < Math.min(0.92, lateralProb * (TREE_MORPHOLOGY[p.species]?.root.branchDensity ?? 1) * (0.8 + 0.25 * p.traits.rootSpread));
   const order = lateral ? Math.min(4, tipOrder + 1) : tipOrder;
   const baseLen = (isTree ? 2.15 : 1.45) * SCALE.root;
-  const len = baseLen * (order === 0 ? 1 : order === 1 ? 0.82 : order === 2 ? 0.6 : order === 3 ? 0.45 : 0.34) * (0.85 + engine.rng.plants.next() * 0.3);
+  const len = baseLen * (order === 0 ? 1 : order === 1 ? 0.82 : order === 2 ? 0.6 : order === 3 ? 0.45 : 0.34) * (0.85 + engine.rng.plants.next() * 0.3) * (0.85 + 0.2 * p.traits.rootDepth);
   const depthBelowSurface = tip.y - engine.surfaceAt(tip.x);
   // Architecture target direction (angle, pi/2 = straight down).
   const side = tip.x >= p.baseX ? 1 : -1;
@@ -1959,10 +1995,10 @@ export function spawnRootSegment(engine: TerrariumEngine, p: Plant, fastInit = f
   }
   // Shallow/fibrous systems penalise going deep; taproots reward it.
   const depthScore = (depth: number): number =>
-    arch === 'taproot' ? Math.min(depth, 40) * 0.012
-    : arch === 'shallow' ? -Math.max(0, depth - 9) * 0.09
-    : arch === 'fibrous' ? -Math.max(0, depth - 13) * 0.06
-    : -Math.max(0, depth - 24) * 0.03;
+    arch === 'taproot' ? Math.min(depth, 40 * p.traits.rootDepth) * 0.012
+    : arch === 'shallow' ? -Math.max(0, depth - 9 * p.traits.rootDepth) * 0.09
+    : arch === 'fibrous' ? -Math.max(0, depth - 13 * p.traits.rootDepth) * 0.06
+    : -Math.max(0, depth - 24 * p.traits.rootDepth) * 0.03;
 
   let bestAngle = tip.angle;
   let bestScore = -999;
@@ -1990,7 +2026,7 @@ export function spawnRootSegment(engine: TerrariumEngine, p: Plant, fastInit = f
       Math.max(0, anoxic) +
       Math.cos(cand - targetAngle) * gravWeight +
       depthScore(depthBelowSurface + Math.sin(cand) * len) +
-      phResponse(p.species, engine.phField[ci]) * 0.35 +
+      phResponseFor(SPECIES_TRAITS[p.species].phOptimum + p.traits.phOptimumOffset, SPECIES_TRAITS[p.species].phTolerance, engine.phField[ci]) * 0.35 +
       engine.rng.plants.next() * 0.18;
     if (score > bestScore) {
       bestScore = score;

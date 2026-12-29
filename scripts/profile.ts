@@ -25,7 +25,7 @@ const steps = Math.max(60, Number(args.get('steps') ?? 3600) || 3600);
 const TOP = [
   'updateRainAndSedimentFlux', 'updateSplashes', 'updateSpores', 'updateFloodCycle',
   'updateHydrology', 'updateBiogeochemistry', 'updateMycelium', 'updatePlants',
-  'updateFauna', 'tryNaturalColonization', 'updatePulses',
+  'updateFauna', 'updateSeedBank', 'updatePulses', 'updateClimate',
 ];
 const NESTED = ['updateFungalEconomy', 'growHyphaeBatch', 'updateMyceliumField', 'advancePlant'];
 

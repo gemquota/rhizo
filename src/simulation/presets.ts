@@ -15,6 +15,8 @@ import { SCALE, plantScaleFor } from './scale';
 import { updateMyceliumField } from './mycelium';
 import { updateLightField } from './light';
 import { NITROGEN_SHARE, PHOSPHORUS_SHARE } from './chemistry';
+import { initialiseSeedBank } from './seedbank';
+import { freshClimate } from './climate';
 
 export function loadPreset(engine: TerrariumEngine, preset: PresetId, seed: string = engine.seed): void {
   engine.preset = preset;
@@ -58,6 +60,9 @@ export function loadPreset(engine: TerrariumEngine, preset: PresetId, seed: stri
   engine.strataLayer.fill(0);
   engine.surfaceWater.fill(0);
   engine.rootStabilization.fill(0);
+  engine.climate = freshClimate();
+  engine.charField.fill(0);
+  engine.disturbanceGapField.fill(0);
 
   engine.rain = [];
   engine.splashes = [];
@@ -634,6 +639,9 @@ export function loadPreset(engine: TerrariumEngine, preset: PresetId, seed: stri
   }
 
   seedWormPopulation(engine, preset);
+  // Soil seed bank shed by the standing flora (tranche 9A); part of
+  // initial storage, captured by resetLedger below.
+  initialiseSeedBank(engine, preset);
   updateMyceliumField(engine);
   updateLightField(engine);
   // Everything the preset injected is initial storage, not a flux.

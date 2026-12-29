@@ -159,6 +159,6 @@ test('sweep core runs values x seeds and summarises final metrics', () => {
 });
 
 test('every drawer parameter is available as a treatment', () => {
-  assert.equal(TREATMENT_PARAM_KEYS.length, 30);
+  assert.equal(TREATMENT_PARAM_KEYS.length, 33);
   assert.ok(!TREATMENT_PARAM_KEYS.includes('timeScale' as never));
 });

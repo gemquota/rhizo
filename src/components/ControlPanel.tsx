@@ -688,6 +688,80 @@ export function ControlPanel({
             </div>
           )}
 
+          <div className="border-t border-[#202622]/70 pt-2">
+            <div className="mb-1 flex items-baseline justify-between">
+              <h3 className="text-[11px] font-medium text-[#9aa39a]">Weather &amp; disturbances</h3>
+              <span className="font-mono text-[10px] tabular-nums text-[#7f897f]">
+                {metrics.weather.front} front · {Math.max(0, Math.round(metrics.weather.frontTimeLeft))}s left
+              </span>
+            </div>
+            <p className="text-[11px] leading-relaxed text-[#8d968a]">
+              Rain {Math.round(metrics.weather.effectiveRainfall)}% (×{metrics.weather.rainMul.toFixed(2)}) ·
+              cloud {Math.round(metrics.weather.effectiveCloud)}% · {metrics.weather.temperatureC.toFixed(1)} °C ·
+              wind {(metrics.weather.effectiveWind / 10).toFixed(1)} m/s · evaporation ×{metrics.weather.evapMul.toFixed(2)}
+              {metrics.weather.fireActive && <> · <span className="text-[#e0a458]">fire burning</span></>}
+              {metrics.weather.diseaseSpecies && <> · disease in {metrics.weather.diseaseSpecies}</>}
+              {metrics.weather.ashActive && <> · ash falling</>}
+            </p>
+            <p className="mt-1 text-[10px] leading-relaxed text-[#727c73]">
+              Storms {metrics.disturbances.storms} · droughts {metrics.disturbances.droughts} ·
+              heatwaves {metrics.disturbances.heatwaves} · frosts {metrics.disturbances.frosts} ·
+              windthrows {metrics.disturbances.windthrows} · fires {metrics.disturbances.fires}
+              ({metrics.disturbances.fireKills} killed, {metrics.disturbances.resprouts} resprouted) ·
+              flood scours {metrics.disturbances.floodScours} · disease {metrics.disturbances.diseaseOutbreaks} ·
+              migration pulses {metrics.disturbances.migrationPulses} · ash falls {metrics.disturbances.ashFalls} ·
+              gap recruitments {metrics.disturbances.gapRecruitments}. Deaths: {metrics.plantDeathsByCause.windthrow} windthrow ·{' '}
+              {metrics.plantDeathsByCause.fire} fire · {metrics.plantDeathsByCause.flood} flood ·{' '}
+              {metrics.plantDeathsByCause.frost} frost · {metrics.plantDeathsByCause.heat} heat ·{' '}
+              {metrics.plantDeathsByCause.disease} disease.
+            </p>
+            {metrics.disturbances.recentEvents.length > 0 && (
+              <p className="mt-1 text-[10px] leading-relaxed text-[#727c73]">
+                Recent: {metrics.disturbances.recentEvents.slice(-4).map((e) => e.label).join(' · ')}
+              </p>
+            )}
+          </div>
+
+          <div className="border-t border-[#202622]/70 pt-2">
+            <div className="mb-1 flex items-baseline justify-between">
+              <h3 className="text-[11px] font-medium text-[#9aa39a]">Seed bank &amp; recruitment</h3>
+              <span className="font-mono text-[10px] tabular-nums text-[#7f897f]">
+                {Math.round(metrics.seedBankTotal)} seeds in soil
+              </span>
+            </div>
+            <p className="text-[11px] leading-relaxed text-[#8d968a]">
+              {Object.entries(metrics.seedBankBySpecies)
+                .filter(([, count]) => count >= 1)
+                .sort((a, b) => b[1] - a[1])
+                .slice(0, 8)
+                .map(([species, count]) => `${species} ${Math.round(count)}`)
+                .join(' · ') || 'bank empty'}
+            </p>
+            <p className="mt-1 text-[10px] leading-relaxed text-[#727c73]">
+              Seed rain {Math.round(metrics.seedRainTotal)} ({Math.round(metrics.seedProduced)} from
+              parents · {Math.round(metrics.seedImmigrated)} immigrant) · germinated{' '}
+              {Math.round(metrics.seedsGerminated)} · decayed {Math.round(metrics.seedDecayed)} ·
+              predated {Math.round(metrics.seedPredated)}. Mutualism: {Math.round(metrics.animalDispersed)}{' '}
+              animal-carried seeds · {Math.round(metrics.pollinatorSeedSet)} pollinator-set seeds.
+              Recruitments {metrics.recruitments} (trees{' '}
+              {metrics.treeRecruitments}, tree deaths {metrics.treeDeaths}) · local extinctions{' '}
+              {metrics.extinctions}. Trait means: growth {metrics.traitMeans.growthRate.toFixed(2)} ·
+              shade {metrics.traitMeans.shadeToleranceOffset >= 0 ? '+' : ''}
+              {metrics.traitMeans.shadeToleranceOffset.toFixed(2)} · seed size{' '}
+              {metrics.traitMeans.seedSize.toFixed(2)} · leaf {metrics.traitMeans.leafSize.toFixed(2)} ·
+              root depth {metrics.traitMeans.rootDepth.toFixed(2)}.
+            </p>
+            {metrics.recentSeedEvents.length > 0 && (
+              <p className="mt-1 text-[10px] leading-relaxed text-[#727c73]">
+                Recent:{' '}
+                {metrics.recentSeedEvents
+                  .slice(-4)
+                  .map((e) => `${e.type === 'recruitment' ? '+' : '−'}${e.species}`)
+                  .join(' · ')}
+              </p>
+            )}
+          </div>
+
           <p className="pt-0.5 text-[11px] leading-relaxed text-[#7c857c]">
             {metrics.treeCount} trees · {metrics.aquaticCount} aquatic · {metrics.groundCount} ground ·{' '}
             {Math.max(0, metrics.plantCount - metrics.treeCount - metrics.aquaticCount - metrics.groundCount)} understory
@@ -709,6 +783,7 @@ export function ControlPanel({
           <p className="text-[11px] leading-relaxed text-[#9e9484]">
             {metrics.mammalCounts.mole} moles · {metrics.mammalCounts.wombat} wombats ·{' '}
             {metrics.mammalCounts.quoll} quolls · {metrics.pondCount} pond · {metrics.pollinatorCount} pollinators
+            {metrics.drownings > 0 && <> · {metrics.drownings} drowned</>}
           </p>
         </section>
       </div>

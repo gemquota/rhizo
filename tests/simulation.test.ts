@@ -63,18 +63,17 @@ test('same seed + preset + fixed steps produces the same world', () => {
 });
 
 test('golden trajectory fingerprints match the calibrated model', () => {
-  // Deliberately updated for tranche 8 (sim grid doubled to 640x680
-  // half-unit cells, root crown + deeper branching, quarter-size
-  // flatworms; previously 59ee6da4 / ae2189cd from tranche 7):
-  // resolution and structure intentionally change trajectories.
+  // Deliberately updated for tranche 9B (weather fronts/disturbances,
+  // wind that bites, earned mycorrhizal conductance; previously
+  // 711586f6 / 26d94f7f from tranche 9A).
   // Any further change here means simulation outcomes moved, not just
   // speed: update only alongside an intentional behaviour change.
   const basin = new TerrariumEngine('basin', 'determinism-check');
   basin.advanceFixedSteps(600);
-  assert.equal(fingerprint(basin), 'd205d324');
+  assert.equal(fingerprint(basin), '3636ed5c');
   const oldgrowth = new TerrariumEngine('oldgrowth', 'determinism-check');
   oldgrowth.advanceFixedSteps(600);
-  assert.equal(fingerprint(oldgrowth), '3f7f3e8b');
+  assert.equal(fingerprint(oldgrowth), '9166b441');
 });
 
 test('different seeds diverge', () => {
@@ -321,11 +320,11 @@ test('long runs keep invariants across presets', () => {
   }
 });
 
-test('snapshot v4 persists the ledger and v1 snapshots migrate', () => {
+test('snapshot v5 persists the ledger and v1 snapshots migrate', () => {
   const original = new TerrariumEngine('terrace', 'ledger-snapshot');
   original.advanceFixedSteps(600);
   const snapshot = original.serializeSnapshot();
-  assert.equal(snapshot.version, 4);
+  assert.equal(snapshot.version, 6);
   assert.ok(snapshot.ledger);
 
   const restored = new TerrariumEngine('empty', 'unrelated');

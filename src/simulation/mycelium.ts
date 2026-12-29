@@ -177,7 +177,7 @@ export function updateSporeGermination(engine: TerrariumEngine, dt: number): voi
       const d = Math.abs(plant.baseX - genet.sporeX);
       if (d < 34) hostFit = Math.max(hostFit, 1 - d / 40);
     }
-    const tempFit = clamp(0.35 + (engine.params.temperature / 100) * 0.85, 0.2, 1.15);
+    const tempFit = clamp(0.32 + engine.effectiveTemperatureC() * 0.026, 0.15, 1.18);
     const phFit = fungalPhResponse(engine.phField[ci], genet.phOptimum);
     const suitability = (moistureFit * 0.45 + organicFit * 0.3 + hostFit * 0.25) * (0.45 + 0.55 * phFit);
 

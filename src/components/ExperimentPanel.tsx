@@ -4,6 +4,7 @@ import {
   diffRows,
   EXPERIMENT_METRICS,
   ExperimentSample,
+  QUICK_TREATMENTS as DISTURBANCE_TREATMENTS,
   TreatmentParamKey,
 } from '../simulation/experiment';
 import { SimParams } from '../simulation/types';
@@ -206,7 +207,7 @@ export function ExperimentPanel({
             ))}
           </div>
 
-          {/* Treatment picker: any of the 30 parameters, B only */}
+          {/* Treatment picker: any of the 33 parameters, B only */}
           <label className="block text-[11px] text-[#a7b0a6]">
             Treatment parameter (world B only)
             <select
@@ -255,6 +256,22 @@ export function ExperimentPanel({
                 className="rounded bg-[#181e1a]/90 px-2 py-1 text-[10px] text-[#c5c4bc] transition-colors hover:bg-[#202722] hover:text-[#e2e0d7] cursor-pointer"
               >
                 {q.label}
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-1">
+            {DISTURBANCE_TREATMENTS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => {
+                  for (const [key, value] of Object.entries(t.params)) {
+                    if (value !== undefined) onTreatmentValueChange(key as TreatmentParamKey, value);
+                  }
+                }}
+                className="rounded bg-[#241d16]/90 px-2 py-1 text-[10px] text-[#e0c9a8] transition-colors hover:bg-[#2e251b] hover:text-[#f2e2c4] cursor-pointer"
+              >
+                {t.label}
               </button>
             ))}
           </div>

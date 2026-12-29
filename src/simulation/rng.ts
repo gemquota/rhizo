@@ -7,9 +7,9 @@
  * snapshots, which makes save/load continue the exact same sequence.
  */
 
-export type RngStreamName = 'weather' | 'ecology' | 'fungi' | 'plants' | 'fauna';
+export type RngStreamName = 'weather' | 'ecology' | 'fungi' | 'plants' | 'fauna' | 'climate';
 
-export const RNG_STREAM_NAMES: RngStreamName[] = ['weather', 'ecology', 'fungi', 'plants', 'fauna'];
+export const RNG_STREAM_NAMES: RngStreamName[] = ['weather', 'ecology', 'fungi', 'plants', 'fauna', 'climate'];
 
 export type RngStreams = Record<RngStreamName, SeededRng>;
 export type RngStreamStates = Record<RngStreamName, number>;
@@ -92,6 +92,9 @@ export function restoreRngStreams(streams: RngStreams, states: Partial<RngStream
   for (const name of RNG_STREAM_NAMES) {
     const value = states[name];
     if (typeof value !== 'number' || !Number.isFinite(value)) {
+      // Streams added after a snapshot was taken (climate, tranche 9B)
+      // keep their seed-derived state; older streams must be present.
+      if (name === 'climate') continue;
       throw new Error(`Snapshot is missing RNG state for stream "${name}"`);
     }
     streams[name].setState(value);
