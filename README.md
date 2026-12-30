@@ -4,7 +4,8 @@ An interactive geological and botanical cross-section simulation: rain and
 sediment accrue with physics, mycelium networks decompose organic matter and
 link plant roots, procedural plants grow, and a multi-trophic fauna community
 (worms, arthropods, frogs, robins, moles, wombats, quolls) hunts, burrows and
-reproduces in a 320 × 340 cell soil world.
+reproduces in a 640 × 680 cell soil world (320 × 340 world units at
+half-unit cells).
 
 Built with React, TypeScript, Vite and Tailwind CSS. The simulation itself is
 framework-free TypeScript under `src/simulation/`.
@@ -30,7 +31,8 @@ In the **World** section of the controls drawer you can:
 - **Save / Load** — store the full world state in your browser
   (localStorage);
 - **Export / Import** — download or upload the full world as a versioned JSON
-  snapshot file (~2.6 MB; grid fields are quantised to one byte per cell).
+  snapshot file (grid fields are quantised to one byte per cell; file
+  size varies with world state).
   Corrupt or incompatible snapshots are rejected with an explanation and leave
   the current world untouched.
 
@@ -82,9 +84,10 @@ in the first 60 sim-seconds, succession deaths thereafter), while a
 no-rain/high-evaporation world shows clear drought mortality. Health
 recovers when conditions improve.
 
-Snapshots are format **v2** and persist the ledger plus plant
-biomass/health/stress fields. V1 snapshots still load: missing plant fields
-are migrated with defaults and a fresh ledger starts from restored storage.
+Snapshots are format **v6** and persist the ledger plus plant
+biomass/health/stress fields. V1–v5 snapshots still load: missing fields
+are migrated with defaults (a fresh ledger starts from restored storage
+for v1) and synthesised where the format requires it.
 Deaths are attributed to drought, waterlogging, starvation or senescence
 by cumulative stress exposure; snapshots taken before the waterlogging
 cause existed load with that count defaulted to zero.
